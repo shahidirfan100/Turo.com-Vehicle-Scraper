@@ -1,0 +1,72 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "id": { "title": "Vehicle ID", "type": "integer" },
+      "title": { "title": "Vehicle", "type": "string" },
+      "make": { "title": "Make", "type": "string" },
+      "model": { "title": "Model", "type": "string" },
+      "year": { "title": "Year", "type": "integer" },
+      "vehicle_type": { "title": "Vehicle type", "type": "string" },
+      "category": { "title": "Category", "type": "string" },
+      "vehicle_url": { "title": "Vehicle URL", "type": "string" },
+      "avg_daily_price": { "title": "Average daily price", "type": "number" },
+      "price_currency": { "title": "Currency", "type": "string" },
+      "rating": { "title": "Rating", "type": "number" },
+      "completed_trips": { "title": "Completed trips", "type": "integer" },
+      "is_all_star_host": { "title": "All-Star Host", "type": "boolean" },
+      "is_new_listing": { "title": "New listing", "type": "boolean" },
+      "availability_start": { "title": "Availability start", "type": "string" },
+      "availability_end": { "title": "Availability end", "type": "string" },
+      "location_city": { "title": "City", "type": "string" },
+      "location_state": { "title": "State", "type": "string" },
+      "location_country": { "title": "Country", "type": "string" },
+      "location_distance_miles": { "title": "Distance from search", "type": "number" },
+      "is_delivery": { "title": "Delivery available", "type": "boolean" },
+      "image_urls": { "title": "Images", "type": "array", "items": { "type": "string" } },
+      "badges": { "title": "Badges", "type": "array", "items": { "type": "string" } },
+      "tags": { "title": "Tags", "type": "array", "items": { "type": "string" } },
+      "search_id": { "title": "Search ID", "type": "string" },
+      "source_url": { "title": "Search URL", "type": "string" }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Vehicle listings",
+      "transformation": {
+        "fields": [
+          "title",
+          "make",
+          "model",
+          "year",
+          "avg_daily_price",
+          "price_currency",
+          "rating",
+          "completed_trips",
+          "location_city",
+          "location_state",
+          "location_distance_miles",
+          "vehicle_url"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "title": { "label": "Vehicle", "format": "text" },
+          "make": { "label": "Make", "format": "text" },
+          "model": { "label": "Model", "format": "text" },
+          "year": { "label": "Year", "format": "number" },
+          "avg_daily_price": { "label": "Avg. daily price", "format": "number" },
+          "price_currency": { "label": "Currency", "format": "text" },
+          "rating": { "label": "Rating", "format": "number" },
+          "completed_trips": { "label": "Completed trips", "format": "number" },
+          "location_city": { "label": "City", "format": "text" },
+          "location_state": { "label": "State", "format": "text" },
+          "location_distance_miles": { "label": "Distance (miles)", "format": "number" },
+          "vehicle_url": { "label": "Vehicle listing", "format": "link" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "title": "Turo Vehicle Scraper",
+  "description": "Collect public vehicle listings from Turo using a search URL, a vehicle keyword, a location, or a combination of keyword and location.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "url": {
+      "title": "Turo search URL",
+      "type": "string",
+      "description": "A Turo search-results URL. A supplied keyword or location takes precedence over this URL; when omitted, the default Los Angeles search is used.",
+      "editor": "textfield",
+      "default": "https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime=",
+      "prefill": "https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime="
+    },
+    "keyword": {
+      "title": "Vehicle keyword",
+      "type": "string",
+      "description": "A make, model, or vehicle type, for example Tesla Model 3 or SUV. Combine with Location to narrow the search.",
+      "editor": "textfield"
+    },
+    "location": {
+      "title": "Location",
+      "type": "string",
+      "description": "A city or place name to search. When used with a keyword, filters the matching vehicles to that location.",
+      "editor": "textfield"
+    },
+    "results_wanted": {
+      "title": "Results wanted",
+      "type": "integer",
+      "description": "Maximum number of vehicle listings to save. Turo currently returns up to 200 vehicles per search response.",
+      "minimum": 1,
+      "default": 20,
+      "editor": "number"
+    },
+    "max_pages": {
+      "title": "Maximum pages",
+      "type": "integer",
+      "description": "Maximum API pages to process. Turo currently returns one batch of up to 200 vehicles and provides no continuation token, so this setting cannot fetch additional pages.",
+      "minimum": 1,
+      "default": 1,
+      "editor": "number"
+    },
+    "proxyConfiguration": {
+      "title": "Proxy configuration",
+      "type": "object",
+      "description": "Uses Apify Unblocker by default for Turo requests. Proxy usage may incur Apify charges; replace or disable this setting if needed.",
+      "editor": "proxy",
+      "default": {
+        "useApifyProxy": true,
+        "apifyProxyGroups": ["UNBLOCKER"]
+      }
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

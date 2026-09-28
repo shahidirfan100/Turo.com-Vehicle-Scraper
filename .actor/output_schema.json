@@ -1,0 +1,11 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "Turo vehicle search results",
+  "properties": {
+    "overview": {
+      "type": "string",
+      "title": "Vehicle listings",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
+    }
+  }
+}
