@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    buildPriceFilter,
     buildSearchBody,
+    isTerminalStatus,
     keywordToFilters,
     mapVehicle,
     parseTuroSearchUrl,
@@ -87,6 +89,25 @@ describe('Turo keyword filters', () => {
         expect(keywordToFilters('Tesla', makes)).toEqual({ makes: ['Tesla'], models: [], types: [] });
         expect(keywordToFilters('Model 3', makes)).toEqual({ makes: [], models: ['Model 3'], types: [] });
         expect(keywordToFilters('SUV', makes)).toEqual({ makes: [], models: [], types: ['SUV'] });
+    });
+});
+
+describe('Turo request retry classification', () => {
+    it('retries CDN and timeout failures but not rejected requests', () => {
+        expect([400, 401, 404].every(isTerminalStatus)).toBe(true);
+        expect([403, 429, 500, 502].some(isTerminalStatus)).toBe(false);
+    });
+});
+
+describe('Turo price-band paging', () => {
+    it('builds the price filter shape the search API accepts', () => {
+        expect(buildPriceFilter(80, 590, 'USD')).toEqual({
+            range: {
+                min: { amount: 80, currencyCode: 'USD' },
+                max: { amount: 590, currencyCode: 'USD' },
+            },
+            type: 'TOTAL',
+        });
     });
 });
 

@@ -2,7 +2,9 @@ import { Actor, log } from 'apify';
 import { Impit } from 'impit';
 
 import {
+    buildPriceFilter,
     buildSearchBody,
+    isTerminalStatus,
     keywordToFilters,
     mapVehicle,
     parseTuroSearchUrl,
@@ -11,40 +13,17 @@ import {
 
 const DEFAULT_SEARCH_URL = 'https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime=';
 const API_BASE = 'https://turo.com';
-const MAX_HTTP_ATTEMPTS = 2;
-const HTTP_RETRY_DELAY_MS = 750;
-const API_TIMEOUT_MS = 30_000;
-const BROWSER_CLOSE_TIMEOUT_MS = 5_000;
+const MAX_ATTEMPTS = 2;
+const REQUEST_TIMEOUT_MS = 70_000;
+const RETRY_DELAY_MS = 1_000;
+const PARTITION_TIME_BUDGET_MS = 180_000;
 
-function browserProxyOptions(proxyUrl) {
-    if (!proxyUrl) return undefined;
-
-    const parsedUrl = new URL(proxyUrl);
-    const server = `${parsedUrl.protocol}//${parsedUrl.hostname}${parsedUrl.port ? `:${parsedUrl.port}` : ''}`;
-    return {
-        server,
-        ...(parsedUrl.username ? { username: decodeURIComponent(parsedUrl.username) } : {}),
-        ...(parsedUrl.password ? { password: decodeURIComponent(parsedUrl.password) } : {}),
-    };
-}
-
-async function closeBrowserWithinTimeout(browser) {
-    if (!browser) return;
-
-    let timeoutId;
-    const closeTimeout = new Promise((resolve) => {
-        timeoutId = setTimeout(resolve, BROWSER_CLOSE_TIMEOUT_MS);
-    });
-    await Promise.race([browser.close().catch(() => {}), closeTimeout]);
-    clearTimeout(timeoutId);
-}
+class TerminalRequestError extends Error {}
 
 await Actor.init();
 
 async function main() {
     let exitCode = 0;
-    let browser;
-    let browserPage;
 
     try {
         const input = (await Actor.getInput()) || {};
@@ -79,159 +58,68 @@ async function main() {
             log.info('Local run detected; Apify Proxy is not available without external proxy credentials.');
         }
 
-        const proxyUrl = proxyConf ? await proxyConf.newUrl() : undefined;
         const usesUnblocker = Boolean(
-            proxyUrl
+            proxyConf
             && shouldUseApifyProxy
             && !hasCustomProxyUrls
             && requestsUnblocker
             && Actor.isAtHome()
         );
-        const httpClient = new Impit({
-            browser: 'chrome',
-            ignoreTlsErrors: usesUnblocker,
-            ...(proxyUrl ? { proxyUrl } : {}),
-        });
 
-        async function ensureBrowserPage(referer) {
-            if (browserPage) return browserPage;
-
-            const { chromium } = await import('patchright');
-            browser = await chromium.launch({
-                headless: true,
-                ...(proxyUrl ? { proxy: browserProxyOptions(proxyUrl) } : {}),
-            });
-            const browserContext = await browser.newContext({
-                ignoreHTTPSErrors: usesUnblocker,
-            });
-            browserPage = await browserContext.newPage();
-            browserPage.setDefaultTimeout(30_000);
-            await browserPage.route('**/*', async (route) => {
-                const request = route.request();
-                const resourceType = request.resourceType();
-                const requestUrl = request.url();
-                const isHeavyResource = ['image', 'font', 'media'].includes(resourceType);
-                const isAnalytics = /google-analytics|googletagmanager|segment\.io|clarity\.ms|nr-data\.net/i.test(requestUrl);
-                if (isHeavyResource || isAnalytics) {
-                    await route.abort();
-                    return;
-                }
-                await route.continue();
-            });
-
-            const pageResponse = await browserPage.goto(referer || DEFAULT_SEARCH_URL, {
-                waitUntil: 'commit',
-                timeout: 60_000,
-            });
-            if (pageResponse && pageResponse.status() >= 400) {
-                throw new Error(`Turo browser bootstrap failed (HTTP ${pageResponse.status()}).`);
-            }
-
-            log.info('Using browser-backed JSON requests after direct HTTP access was declined.');
-            return browserPage;
-        }
-
-        async function fetchBrowserJson(path, { method = 'GET', body, referer } = {}) {
-            const page = await ensureBrowserPage(referer);
-            const result = await page.evaluate(async ({ requestUrl, requestMethod, requestBody, timeoutMs }) => {
-                const response = await fetch(requestUrl, {
-                    method: requestMethod,
-                    signal: AbortSignal.timeout(timeoutMs),
-                    ...(requestBody === undefined ? {} : {
-                        headers: { 'content-type': 'application/json' },
-                        body: JSON.stringify(requestBody),
-                    }),
-                });
-                const contentType = response.headers.get('content-type') || '';
-                let data;
-                if (/json/i.test(contentType)) {
-                    try {
-                        data = await response.json();
-                    } catch {
-                        data = undefined;
-                    }
-                }
-                return { status: response.status, contentType, data };
-            }, {
-                requestUrl: new URL(path, API_BASE).href,
-                requestMethod: method,
-                requestBody: body,
-                timeoutMs: API_TIMEOUT_MS,
-            });
-
-            if (result.status < 200 || result.status >= 300) {
-                throw new Error(`Turo API request failed in browser (HTTP ${result.status}).`);
-            }
-            if (!result.data || typeof result.data !== 'object') {
-                throw new Error(`Turo API returned a non-JSON response (${result.contentType || 'unknown content type'}).`);
-            }
-            return result.data;
-        }
-
-        let useBrowserRequests = false;
+        // Turo answers the JSON API only with a browser-sized request; a bare request waits on the
+        // CDN challenge far longer. Each attempt takes a fresh proxy session so a stale one is not reused.
         async function fetchTuroJson(path, { method = 'GET', body, referer } = {}) {
-            if (useBrowserRequests) return fetchBrowserJson(path, { method, body, referer });
-
             const requestUrl = new URL(path, API_BASE).href;
-            for (let attempt = 1; attempt <= MAX_HTTP_ATTEMPTS; attempt += 1) {
-                let response;
+            const headers = {
+                accept: '*/*',
+                'accept-language': 'en-US,en;q=0.9',
+                referer: referer || DEFAULT_SEARCH_URL,
+                'sec-fetch-dest': 'empty',
+                'sec-fetch-mode': 'cors',
+                'sec-fetch-site': 'same-origin',
+                ...(body === undefined ? {} : { 'content-type': 'application/json', origin: API_BASE }),
+            };
+
+            let lastError;
+            for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+                const proxyUrl = proxyConf ? await proxyConf.newUrl() : undefined;
+                const client = new Impit({
+                    browser: 'chrome',
+                    ignoreTlsErrors: usesUnblocker,
+                    timeout: REQUEST_TIMEOUT_MS,
+                    ...(proxyUrl ? { proxyUrl } : {}),
+                });
+
                 try {
-                    response = await httpClient.fetch(requestUrl, {
+                    const response = await client.fetch(requestUrl, {
                         method,
-                        signal: AbortSignal.timeout(API_TIMEOUT_MS),
-                        headers: {
-                            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-                            referer: referer || 'https://turo.com/us/en/search',
-                        },
+                        timeout: REQUEST_TIMEOUT_MS,
+                        headers,
                         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                     });
+                    const contentType = response.headers.get('content-type') || '';
+
+                    if (response.ok && /json/i.test(contentType)) {
+                        return await response.json();
+                    }
+                    if (isTerminalStatus(response.status)) {
+                        throw new TerminalRequestError(`Turo rejected the request (HTTP ${response.status}).`);
+                    }
+                    lastError = new Error(`HTTP ${response.status}${/json/i.test(contentType) ? '' : ' without JSON'}`);
                 } catch (error) {
-                    if (attempt < MAX_HTTP_ATTEMPTS) {
-                        await new Promise((resolve) => {
-                            setTimeout(resolve, HTTP_RETRY_DELAY_MS * attempt);
-                        });
-                        continue;
-                    }
-                    log.warning(`Direct HTTP request failed (${error.message}); switching to browser-backed JSON requests.`);
-                    useBrowserRequests = true;
-                    break;
+                    if (error instanceof TerminalRequestError) throw error;
+                    lastError = error;
                 }
 
-                const contentType = response.headers.get('content-type') || '';
-                if (response.status === 403 || !/json/i.test(contentType)) {
-                    log.warning(`Direct HTTP access returned HTTP ${response.status} without usable JSON; switching to browser-backed JSON requests.`);
-                    useBrowserRequests = true;
-                    break;
+                if (attempt < MAX_ATTEMPTS) {
+                    log.warning(`Turo request to ${path} failed (${lastError.message}); retrying with a new proxy session.`);
+                    await new Promise((resolve) => {
+                        setTimeout(resolve, RETRY_DELAY_MS);
+                    });
                 }
-
-                if (response.status === 429 || response.status >= 500) {
-                    if (attempt < MAX_HTTP_ATTEMPTS) {
-                        await new Promise((resolve) => {
-                            setTimeout(resolve, HTTP_RETRY_DELAY_MS * attempt);
-                        });
-                        continue;
-                    }
-                    log.warning(`Direct HTTP returned HTTP ${response.status}; switching to browser-backed JSON requests.`);
-                    useBrowserRequests = true;
-                    break;
-                }
-
-                if (!response.ok) {
-                    throw new Error(`Turo API request failed (HTTP ${response.status}).`);
-                }
-
-                let data;
-                try {
-                    data = await response.json();
-                } catch {
-                    log.warning('Direct HTTP response was not valid JSON; switching to browser-backed JSON requests.');
-                    useBrowserRequests = true;
-                    break;
-                }
-                return data;
             }
 
-            return fetchBrowserJson(path, { method, body, referer });
+            throw new Error(`Turo request to ${path} failed after ${MAX_ATTEMPTS} attempts: ${lastError.message}`);
         }
 
         async function geocodeLocation(locationName, country) {
@@ -303,40 +191,121 @@ async function main() {
             throw new Error(`Turo search response did not include a vehicles array. Response keys: ${responseKeys || 'none'}.`);
         }
 
-        const { vehicles } = searchData;
-        const uniqueVehicles = [];
+        let saved = 0;
+        let requestsUsed = 1;
         const seenIds = new Set();
-        for (const vehicle of vehicles) {
-            const identity = vehicle.id ?? `${vehicle.make || ''}:${vehicle.model || ''}:${vehicle.year || ''}`;
-            if (seenIds.has(identity)) continue;
-            seenIds.add(identity);
-            uniqueVehicles.push(vehicle);
+
+        async function saveVehicles(vehicleList) {
+            const batch = [];
+            for (const vehicle of vehicleList) {
+                if (saved + batch.length >= resultsWanted) break;
+                const identity = vehicle.id ?? `${vehicle.make || ''}:${vehicle.model || ''}:${vehicle.year || ''}`;
+                if (seenIds.has(identity)) continue;
+                seenIds.add(identity);
+                batch.push(mapVehicle(vehicle, {
+                    searchId: searchData.searchId,
+                    sourceUrl,
+                }));
+            }
+
+            if (batch.length) {
+                await Actor.pushData(batch);
+                saved += batch.length;
+                log.info(`Saved ${batch.length} vehicles. Total: ${saved}/${resultsWanted}`);
+            }
         }
 
-        const items = uniqueVehicles
-            .slice(0, resultsWanted)
-            .map((vehicle) => mapVehicle(vehicle, {
-                searchId: searchData.searchId,
-                sourceUrl,
-            }));
+        // One search response holds at most 200 vehicles and has no cursor, so requests beyond the
+        // first page come from splitting the reported price range into disjoint bands. When bands
+        // are used, the unfiltered first batch is kept only as a source of the price histogram.
+        const firstBatch = searchData.vehicles;
+        const totalHits = searchData.totalHits ?? 'unknown';
+        const histogram = searchData.aggregations?.priceHistogram;
+        const currencyCode = histogram?.minimum?.currencyCode || firstBatch[0]?.avgDailyPrice?.currency;
+        const increment = Number.isFinite(histogram?.increment) && histogram.increment > 0 ? histogram.increment : 1;
+        const hasPriceBounds = Boolean(currencyCode
+            && Number.isFinite(histogram?.minimum?.amount)
+            && Number.isFinite(histogram?.maximum?.amount));
+        const canPartition = Number(searchData.totalHits) > firstBatch.length
+            && resultsWanted > firstBatch.length
+            && hasPriceBounds
+            && maxPages > 1;
 
-        if (items.length) {
-            await Actor.pushData(items);
-            log.info(`Saved ${items.length} vehicles from the search response.`);
-        } else {
+        if (!canPartition) {
+            await saveVehicles(firstBatch);
+        }
+
+        const bandQueue = [];
+        if (canPartition) {
+            // The whole-range band would repeat the first batch, so start from its halves.
+            const minAmount = histogram.minimum.amount;
+            const maxAmount = histogram.maximum.amount;
+            if (maxAmount - minAmount > increment) {
+                const middle = Math.floor((minAmount + maxAmount) / 2);
+                bandQueue.push([minAmount, middle], [middle + increment, maxAmount]);
+            } else {
+                bandQueue.push([minAmount, maxAmount]);
+            }
+        }
+        const partitionDeadline = Date.now() + PARTITION_TIME_BUDGET_MS;
+
+        while (bandQueue.length
+            && requestsUsed < maxPages
+            && saved < resultsWanted
+            && Date.now() < partitionDeadline) {
+            const [minAmount, maxAmount] = bandQueue.shift();
+            requestsUsed += 1;
+
+            let bandData;
+            try {
+                bandData = await fetchTuroJson('/api/v2/search', {
+                    method: 'POST',
+                    body: {
+                        ...searchBody,
+                        filters: {
+                            ...searchBody.filters,
+                            price: buildPriceFilter(minAmount, maxAmount, currencyCode),
+                        },
+                    },
+                    referer: sourceUrl,
+                });
+            } catch (error) {
+                log.warning(`Price band ${minAmount}-${maxAmount} failed (${error.message}); keeping the results already saved.`);
+                continue;
+            }
+
+            if (!Array.isArray(bandData.vehicles)) {
+                log.warning(`Price band ${minAmount}-${maxAmount} returned no vehicles array; keeping the results already saved.`);
+                continue;
+            }
+
+            await saveVehicles(bandData.vehicles);
+
+            if (saved >= resultsWanted) break;
+            if ((bandData.totalHits ?? 0) > bandData.vehicles.length && maxAmount - minAmount > increment) {
+                const middle = Math.floor((minAmount + maxAmount) / 2);
+                bandQueue.push([minAmount, middle], [middle + increment, maxAmount]);
+            }
+        }
+
+        // A saturated search must not lose its first batch when every band request failed.
+        if (canPartition && saved === 0) {
+            await saveVehicles(firstBatch);
+        }
+
+        if (saved === 0) {
             log.info('The Turo search returned no matching vehicles.');
         }
 
-        if (searchData.totalHits > vehicles.length) {
-            log.warning(`Turo reported ${searchData.totalHits} matches but returned ${vehicles.length} vehicles and no continuation token; additional pages are unavailable from this endpoint. max_pages=${maxPages}.`);
+        if (saved < resultsWanted && Number(searchData.totalHits) > saved) {
+            log.warning(`Turo reported ${totalHits} matches and the run saved ${saved} using ${requestsUsed} search request(s); more needs a higher max_pages or a lower results_wanted.`);
         }
 
-        log.info(`Finished | saved=${items.length} | available_in_response=${vehicles.length} | total_hits=${searchData.totalHits ?? 'unknown'} | pages=1`);
+        log.info(`Finished | saved=${saved} | requests=${requestsUsed} | total_hits=${totalHits} | pages=${requestsUsed}`);
     } catch (error) {
         log.error(`Turo scraper failed: ${error.message}`);
         exitCode = 1;
     } finally {
-        await closeBrowserWithinTimeout(browser);
         await Actor.exit({ exitCode });
     }
 }

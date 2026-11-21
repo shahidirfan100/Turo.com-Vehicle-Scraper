@@ -63,7 +63,7 @@ When using the Console form, clear the prefilled URL if you want to run a URL-on
 | `keyword` | String | No | - | Vehicle make, model, or supported type. A make and model can be combined, for example `Tesla Model 3`. Takes precedence over `url`. |
 | `location` | String | No | - | City or place name. Can be used alone or together with `keyword`; takes precedence over `url`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of results to save from the available search response. Minimum: `1`. |
-| `max_pages` | Integer | No | `1` | Page limit setting. Turo currently returns one batch without a working continuation token, so increasing this value does not fetch additional batches. |
+| `max_pages` | Integer | No | `1` | Maximum Turo search requests. Turo returns at most 200 vehicles per request, so a higher value lets the Actor page through more results with price bands. Extra requests take longer because the proxy may solve a challenge for each one. |
 | `proxyConfiguration` | Object | No | Apify Unblocker | Proxy configuration. The default was selected because Turo declined direct requests from Apify. Proxy usage can incur account charges; replace or disable the default if appropriate for your account. |
 
 If no search input is provided, the Actor uses the Los Angeles URL shown as the default. A supplied keyword and/or location takes priority over the URL. Keyword-only searches use the United States as the country scope; a supplied location is resolved to its search area.
@@ -154,7 +154,9 @@ The following example shows a listing shape returned for a Los Angeles search. R
 
 ## Result Limits and Pagination
 
-Turo's current search response provides up to 200 vehicle records and does not expose a verified continuation token or page offset. The Actor saves up to `results_wanted` from that one response. If you request more listings than Turo returns in the response, the dataset cannot include additional pages; increasing `max_pages` does not change that limit. The Actor logs a warning when Turo reports more matches than it returned.
+Turo's search API returns at most 200 vehicles per request and has no cursor or page offset. To collect more than 200, the Actor splits the search into disjoint price bands taken from the price range Turo reports for the same query, and requests each band separately. Bands are split again when a band still reports more matches than it returned.
+
+Each band is one more request, so `max_pages` limits how many requests a run may send, and `results_wanted` limits how many vehicles are saved. With the default `max_pages` of `1`, a run makes one request and saves at most 200 vehicles. Extra requests take time because the proxy may solve a challenge for each one, and the run stops after about three minutes of paging with whatever it has saved. The Actor logs the number of requests used and warns when the search has more matches than the run saved.
 
 ## Tips for Best Results
 
@@ -187,7 +189,7 @@ Yes. Set `keyword` to `Tesla Model 3` and `location` to the city name. Vehicle k
 
 ### Does `max_pages` retrieve more results?
 
-No. Turo currently returns one batch of up to 200 listings without a working continuation parameter. `max_pages` is retained as a run setting but cannot advance beyond that batch.
+Yes, up to a point. Turo returns at most 200 vehicles per request, so the Actor pages through additional results by splitting the search into price bands, one request per band. Set `max_pages` above `1` when you want more than 200 results, and expect each extra request to take longer.
 
 ### Why is a field missing from a result?
 

@@ -35,7 +35,7 @@
     "max_pages": {
       "title": "Maximum pages",
       "type": "integer",
-      "description": "Maximum API pages to process. Turo currently returns one batch of up to 200 vehicles and provides no continuation token, so this setting cannot fetch additional pages.",
+      "description": "Maximum Turo search requests. Turo returns at most 200 vehicles per request, so results above 200 are collected by splitting the search price range into bands, one request each. Extra requests take longer because the proxy may solve a challenge for each one.",
       "minimum": 1,
       "default": 1,
       "editor": "number"

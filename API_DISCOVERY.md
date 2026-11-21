@@ -1,5 +1,9 @@
 # Turo API Discovery
 
+## Target
+
+Public Turo vehicle search on `https://turo.com`, collected as JSON from Turo's own search API.
+
 ## Existing actor audit
 
 - The starting source was a Remote.co jobs scraper, not a Turo actor.
@@ -11,40 +15,112 @@
 
 - Endpoint: `https://turo.com/api/v2/search`
 - Method: `POST`
-- Authentication: No explicit API key or authorization header appeared in the observed browser request. The successful request was made in a Turo browser context; browser-managed cookies and the browser network profile are not reproduced by a plain Impit request.
-- Required request context: same-origin Turo browser context for the fallback, and `content-type: application/json` for the search POST. The browser supplies its own normal request context. No tokens, cookies, or response bodies are written to normal logs.
+- Authentication: none. No API key, login, cookie, or token is required.
+- Gate: the CDN answers this endpoint with JSON only for a browser-sized request. Measured 2026-11-21 from Apify containers with the `UNBLOCKER` group, one request per fresh session:
+
+| Request shape | Samples | Result |
+|---|---:|---|
+| `content-type` + `referer` only | 1 | HTTP 200 JSON after 36.7 s |
+| Browser-sized headers (table below) | 10 | HTTP 200 JSON in 4.4, 7.8, 21.5, 28.6, 29.8, 32.3, 37.7, 39.9, 52.5 s and one 502 after 60 s |
+
+- A browser-sized request from a residential connection returned HTTP 200 with no proxy at all. The header set, not the proxy, is what the CDN checks first; the proxy is still required from Apify's datacenter IPs.
 - Request body: `filters` with `age`, `dates` when selected, `engines`, `features`, `location`, `makes`, `models`, `tmvTiers`, and `types`; plus `flexibleType`, `searchDurationType`, and `sorts`.
-- Evidence marker: HTTP 200 JSON with a `vehicles` array, `totalHits`, and `searchId`.
-- Pagination: the observed response contained 200 vehicles and `totalHits` greater than 200, but no cursor, page number, offset, or continuation token. Direct requests with `?page=2`, `?offset=200`, and `?start=200` returned the same first and last vehicle IDs as the initial response. Pagination beyond the single response is not implemented or claimed. `max_pages` is retained as a safety setting and the actor logs this source limitation.
-- Result cap: one response returned 200 vehicle records; `results_wanted` caps how many are saved from that batch.
-- Fields available in the search response: vehicle ID, make, model, year, vehicle type/category, average daily price and currency, rating, completed-trip count, host flags, availability start/end, listing city/state/country, distance, delivery flag, image URLs, badges, tags, search ID, and total result count.
-- Fields mapped to the dataset: vehicle ID/title/make/model/year/type/category, listing URL, average daily price/currency, rating, completed trips, host/listing flags, availability, location/distance, delivery, images, badges, tags, search ID, and source search URL. Null and empty fields are omitted.
-- Fields previously present in the Remote.co actor but not applicable to Turo: company, job category, posting date, and job descriptions.
+- Evidence marker: HTTP 200 with `content-type: application/json`, a `vehicles` array, `totalHits`, and `searchId`.
 
-## Candidate matrix
+## Request contract
 
-| Candidate | Profile/request | Status and response marker | Fields/pagination | Decision |
-|---|---|---:|---|---|
-| Turo web search API | Observed browser POST to `/api/v2/search` with JSON body | HTTP 200 JSON; `vehicles` array (200 records), `totalHits`, and `searchId` | Vehicle identity, prices, availability, location, host flags, images, badges, and tags; one response only | Selected. Meets the vehicle-listing output need and is used directly as JSON. |
-| Turo location geocoder | Observed `GET /api/v1/location/geocode?location=...` | HTTP 200 JSON array with `formattedAddress`, `geometry.location`, `placeId`, and address components | Supplies coordinates/country for a location input; no paging | Selected for text-location searches. |
-| Turo vehicle makes | Observed `GET /api/search/makes?country=US` | HTTP 200 JSON string array of makes | Supports keyword-to-make/model filter resolution; no paging | Selected for keyword filters. |
-| Impit direct request | `POST /api/v2/search`, Chrome profile, JSON body and Turo search referer | Local and Apify requests returned HTTP 403 with HTML content, not the expected JSON marker | No usable records | Kept as the fast first attempt; browser-backed JSON fallback is used when direct HTTP is declined. No anti-bot bypass is claimed. |
-| Apify Residential proxy | Browser navigation to the configured Turo search URL, with US Residential proxy | First navigation timed out waiting for DOM readiness; after switching to response commit, Turo returned HTTP 403 | No usable records | Authenticated proxy routing was fixed by separating proxy username/password for Chromium, but Turo still declined the response. |
-| Apify Unblocker with Impit | `POST /api/v2/search` using the observed JSON body through Apify Unblocker | After applying the route-specific TLS exception, HTTP 200 JSON contained 200 vehicles, `totalHits: 9614`, and a `searchId`; the Actor saved 10 | Same approved vehicle fields; one 200-item response and no continuation token | Selected for the Apify default because this was the only verified cloud request path that returned data. Proxy usage may incur account charges. |
-| Search URL query pagination | `page=2`, `offset=200`, and `start=200` appended to the observed search endpoint | HTTP 200, but same 200-item response boundaries | No page advancement | Rejected as a pagination mechanism. |
-| Search-page HTML / DOM | Not used for data extraction | Not evaluated as a source | Would not satisfy the API-only requirement | Rejected. The fallback uses a browser only to send/read the JSON API request; listing HTML is never parsed. |
-| Mobile/app variants | Not probed because the observed web API supplied the required fields in a replayable browser flow | Not tested | Not needed for the selected flow | Not selected. |
+| Item | Value |
+|---|---|
+| Method and URL | `POST https://turo.com/api/v2/search` |
+| `accept` | `*/*` |
+| `accept-language` | `en-US,en;q=0.9` |
+| `content-type` | `application/json` |
+| `origin` | `https://turo.com` |
+| `referer` | The search URL being collected |
+| `sec-fetch-dest` | `empty` |
+| `sec-fetch-mode` | `cors` |
+| `sec-fetch-site` | `same-origin` |
+| Body | JSON search body described above |
+| Timeout | 70 s per attempt, 2 attempts, a new proxy session per attempt |
+| Transport | `impit` with the `chrome` profile, `ignoreTlsErrors` only while the Unblocker group is active |
 
-## Request behavior
+Supporting endpoints use the same header set without `content-type` and `origin`:
 
-The observed POST used JSON content type and a Turo search-page referer. Plain Impit access returned 403 HTML locally and from Apify without a proxy. The verified Apify run succeeded through Impit with Apify Unblocker after applying a TLS certificate exception only for that explicitly selected group; the response contained 200 vehicles, `totalHits: 9614`, and a `searchId`, and the Actor saved 10 records. If direct HTTP access is declined, the Actor can fall back to a browser-backed request to the same JSON endpoints. That fallback reads JSON responses only and does not extract listing data from HTML.
+- `GET /api/v1/location/geocode?location=<name>` returns an array with `geometry.location` and `addressComponents`.
+- `GET /api/search/makes?country=<CC>` returns a JSON string array of makes.
 
-For text locations, the actor calls the observed geocoder and passes its coordinates into the search filter. For keywords, it resolves known make names from the observed makes endpoint and maps `make model` to the `makes` and `models` arrays; make-only, model-only, and common vehicle-type searches are supported. URL searches map observed location, date/time, age, make/model/type, flexible-duration, and sort parameters into the API request body.
+## Response shape
 
-Proxy settings are passed through Apify's `proxyConfiguration` input, which defaults to the tested `UNBLOCKER` group because direct and US Residential requests were declined. The Unblocker route initially returned certificate-authority errors. The Actor now disables certificate verification only when an active Apify `UNBLOCKER` proxy is selected; direct, Residential, custom-proxy, and local requests retain normal TLS verification. Proxy availability and usage charges depend on the user's Apify account.
+Per vehicle the search response carries `id`, `make`, `model`, `year`, `type`, `seoCategory`, `avgDailyPrice.amount` and `.currency`, `rating`, `completedTrips`, `isAllStarHost`, `isNewListing`, `availability.start` and `.end`, `location` (city, state, country, distance, `isDelivery`, `locationSlugs`), `images[].originalImageUrl`, `badges[].label`, `tags[].label`. The envelope also carries `totalHits`, `searchId`, `aggregations`, `banners`, and `carousels`. A captured response contained 200 vehicles and `totalHits: 9201`.
+
+## Pagination
+
+The search response contains no cursor, page number, or offset, and `page`, `pageNumber`, `offset`, `skip`, `from`, `pagination`, and `itemsPerPage` in the request body are ignored (same 200 vehicle IDs before and after). Pagination works by narrowing the query instead:
+
+- `filters.price` accepts `{ range: { min: { amount, currencyCode }, max: { amount, currencyCode } }, type: "TOTAL" }`. `type` is a `PriceDisplayType`: `TOTAL`, `DAILY_WITH_EST_TOTAL`, or `MONTHLY`.
+- The search response reports `aggregations.priceHistogram.minimum`, `maximum`, and `increment`, which bound the price axis for that query (80-590, step 1 for the Los Angeles default).
+- Bands over that axis return disjoint result sets: five bands of 0-75, 75-150, 150-300, 300-600, and 600-1200 produced 798 unique vehicles with 3 boundary overlaps out of roughly 1000 returned records.
+
+The Actor therefore starts from the two halves of the reported price range, takes up to 200 vehicles per band, and splits a band again when its `totalHits` still exceeds the vehicles it returned. `max_pages` caps the number of search requests and a 180 s paging budget stops a run before it approaches the test timeout. A single request remains the default and is all that is needed when `results_wanted` is 200 or less.
+
+## Field mapping to dataset fields
+
+| Dataset field | Source path |
+|---|---|
+| `id` | `vehicle.id` |
+| `title` | `year make model` joined |
+| `make`, `model`, `year` | `vehicle.make`, `vehicle.model`, `vehicle.year` |
+| `vehicle_type`, `category` | `vehicle.type`, `vehicle.seoCategory` |
+| `vehicle_url` | Built from `seoCategory`, location country and slugs, make, model, `id` |
+| `avg_daily_price`, `price_currency` | `vehicle.avgDailyPrice.amount`, `.currency` |
+| `rating`, `completed_trips` | `vehicle.rating`, `vehicle.completedTrips` |
+| `is_all_star_host`, `is_new_listing` | `vehicle.isAllStarHost`, `vehicle.isNewListing` |
+| `availability_start`, `availability_end` | `vehicle.availability.start`, `.end` |
+| `location_city`, `location_state`, `location_country` | `vehicle.location.city`, `.state`, `.country` |
+| `location_distance_miles` | `vehicle.location.distance.value` when the unit is `MILES` |
+| `is_delivery` | `vehicle.location.isDelivery` |
+| `image_urls` | `vehicle.images[].originalImageUrl` |
+| `badges`, `tags` | `vehicle.badges[].label`, `vehicle.tags[].label` |
+| `search_id` | envelope `searchId` |
+| `source_url` | The search URL supplied for URL searches only |
+
+Absent, null, and empty values are omitted; `0` and `false` are kept.
+
+## Rejected candidates
+
+| Candidate | Observation | Decision |
+|---|---|---|
+| Search result HTML | `GET` the search URL with Unblocker: HTTP 200 in 240-296 ms, but a 95 KB app shell with no vehicle data (`vehicles` 0 matches, no `__NEXT_DATA__`, no `__APOLLO_STATE__`) | Rejected, nothing to extract |
+| `GET /api/v2/search` | HTTP 405 after 44.8 s | Rejected, wrong method |
+| `GET /api/v2/search/filters` | HTTP 200 in 288 ms, filters only | Not a listing source |
+| Headful browser fallback | Worked: 200 JSON in about 3 s after a 10-16 s page load, but required a 200 MB browser build, Xvfb, 2048 MB of memory, and about 35 s per fallback | Removed 2026-11-21; the header fix makes it unnecessary |
+| Bare API headers | 200 JSON, but the CDN challenge took 36.7 s | Superseded by the browser-sized header set |
+| Reusing one proxy session | 30 s, 23 s, 30 s in one session; later 60 s 502, 21.5 s, 39.9 s | No warm-session benefit, so each attempt takes a fresh session |
+| Unblocker with a US exit country | 28.6 s, 32.3 s, 4.6 s | No clear benefit, country left unset |
+| `impit` `firefox` profile | Timed out at 30 s | Not used |
+| Residential proxy without Unblocker | HTTP 403 on the API | Not used |
+| `?page=`, `?offset=`, `?start=` | Same 200-item response boundaries | No pagination mechanism |
+| `page`, `pageNumber`, `offset`, `skip`, `from`, `pagination`, `itemsPerPage` in the request body | All returned the same 200 IDs as the unfiltered search | Ignored by the API; price bands are used instead |
+| Mobile/app variants | Not probed; the web API returns every required field | Not needed |
+
+## Failure log
+
+| Date | Run | Symptom | Cause | Change |
+|---|---|---|---|---|
+| 2026-11-20 | `VLSmZ7zko51cLWupA` | Bootstrap blocked: HTTP 403, title "Just a moment..." | Browser launched headless; the browser client is detectable in headless mode | Browser launched headful under Xvfb (later removed entirely) |
+| 2026-11-20 | `ijYuehLCaIefGLO7z`, `kg2VaSHG8U5YgYPDa` | `page.goto: net::ERR_TOO_MANY_RETRIES`, `net::ERR_NETWORK_CHANGED` | Proxy connection dropped during the bootstrap navigation; no retry existed | Browser session retried once (removed with the browser) |
+| 2026-11-20 | `Ob0GIKEFn2YxYij63` | `page.evaluate: TypeError: Failed to fetch` | The API request was sent before the page had set its session cookies | Session wait added (removed with the browser) |
+| 2026-11-21 | `0cTPUlB0UuukChBl2` | `page.evaluate: TimeoutError: signal timed out` after 30 s | Missing page session, and the error did not name the endpoint | Errors now name the endpoint and status |
+| 2026-11-21 | `0EpU2e9QZizwT5Qqr` | `Executable doesn't exist at /pw-browsers/chromium-1243/chrome-linux64/chrome` | The base image only shipped the headless shell for the browser revision | Dockerfile installed the browser build (removed with the browser) |
+| 2026-11-21 | build `LtyXdU9R2aUTfk44j` | Direct HTTP timed out twice (15 s each), then about 35 s of browser startup, before data was saved | Bare-header request waited on the CDN challenge | Browser removed; browser-sized headers sent; 70 s per attempt, 2 attempts |
 
 ## Apify verification
 
-- Default URL run with no caller-supplied proxy configuration: succeeded using the schema's Unblocker default. Turo returned 200 vehicles and reported 9,616 total hits; the Actor saved 10 requested records.
-- Keyword and location run with `keyword: "Tesla Model 3"`, `location: "Los Angeles"`, `results_wanted: 5`, and `max_pages: 3`: succeeded without a caller-supplied URL or proxy setting. All five saved items matched the requested Tesla Model 3, confirming user search inputs took priority over the default URL. Turo returned one 200-vehicle batch with 336 total hits, and the Actor correctly reported that additional pages are unavailable.
-- The inspected output contained no null-valued fields. Proxy verification used Apify Unblocker and may consume proxy units.
+- 2026-11-21, build 1.0.7, image `apify/actor-node:22`, 1024 MB, no browser:
+  - `QKSeVwyv1umH1vkwi`, input `{}`: SUCCEEDED in 29 s, 20 records, no retry warnings.
+  - `IdFrahEbhAcNv9KaI`, `keyword: "Tesla Model 3"`, `location: "Los Angeles"`, `results_wanted: 5`: SUCCEEDED in 39 s, 5 records, 324 reported matches.
+  - `ur5PKs5VAz1E4CAZa`, proxy disabled: FAILED in 2 s with `Turo request to /api/v2/search failed after 2 attempts: HTTP 403 without JSON`. A proxy is required from Apify's datacenter IPs.
+- Local run on Windows with no proxy: SUCCEEDED, 3 requested records, browser-free.
+- Local run with `results_wanted: 600` and `max_pages: 6`: SUCCEEDED, 600 unique records from 5 search requests (one retried after a 403 challenge).
+- Run durations include container startup of about 10 s.
+- Earlier evidence, kept for history: an Unblocker run saved 10 records from 200 vehicles with 9,616 total hits, and a keyword plus location run saved 5 matching records.

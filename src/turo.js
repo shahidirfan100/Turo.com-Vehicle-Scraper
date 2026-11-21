@@ -251,6 +251,23 @@ function setIfPresent(acc, key, value) {
     acc[key] = value;
 }
 
+// 400/401/404 describe the request itself, so retrying with a new session cannot help.
+export function isTerminalStatus(status) {
+    return status === 400 || status === 401 || status === 404;
+}
+
+// Turo returns at most 200 vehicles per search and exposes no cursor. A price range in the query
+// narrows the result set, so successive bands page through disjoint slices of the same search.
+export function buildPriceFilter(minAmount, maxAmount, currencyCode) {
+    return {
+        range: {
+            min: { amount: minAmount, currencyCode },
+            max: { amount: maxAmount, currencyCode },
+        },
+        type: 'TOTAL',
+    };
+}
+
 export function mapVehicle(vehicle, { searchId, sourceUrl } = {}) {
     const item = {};
     const titleParts = [vehicle.year, vehicle.make, vehicle.model].filter((part) => part !== null && part !== undefined && part !== '');
