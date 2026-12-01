@@ -64,7 +64,7 @@ When using the Console form, clear the prefilled URL if you want to run a URL-on
 | `location` | String | No | - | City or place name. Can be used alone or together with `keyword`; takes precedence over `url`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of results to save from the available search response. Minimum: `1`. |
 | `max_pages` | Integer | No | `1` | Maximum Turo search requests. Turo returns at most 200 vehicles per request, so a higher value lets the Actor page through more results with price bands. Extra requests take longer because the proxy may solve a challenge for each one. |
-| `proxyConfiguration` | Object | No | Apify Unblocker | Proxy configuration. The default was selected because Turo declined direct requests from Apify. Proxy usage can incur account charges; replace or disable the default if appropriate for your account. |
+| `proxyConfiguration` | Object | No | Apify residential, United States | Proxy configuration. Turo declines direct requests from Apify and is slow to answer through the Unblocker group, so the default uses residential addresses. Proxy usage is billed per gigabyte; replace or disable the setting if appropriate for your account. |
 
 If no search input is provided, the Actor uses the Los Angeles URL shown as the default. A supplied keyword and/or location takes priority over the URL. Keyword-only searches use the United States as the country scope; a supplied location is resolved to its search area.
 
@@ -156,7 +156,7 @@ The following example shows a listing shape returned for a Los Angeles search. R
 
 Turo's search API returns at most 200 vehicles per request and has no cursor or page offset. To collect more than 200, the Actor splits the search into disjoint price bands taken from the price range Turo reports for the same query, and requests each band separately. Bands are split again when a band still reports more matches than it returned.
 
-Each band is one more request, so `max_pages` limits how many requests a run may send, and `results_wanted` limits how many vehicles are saved. With the default `max_pages` of `1`, a run makes one request and saves at most 200 vehicles. Extra requests take time because the proxy may solve a challenge for each one, and the run stops after about three minutes of paging with whatever it has saved. The Actor logs the number of requests used and warns when the search has more matches than the run saved.
+Each band is one more request, so `max_pages` limits how many requests a run may send, and `results_wanted` limits how many vehicles are saved. With the default `max_pages` of `1`, a run makes one request and saves at most 200 vehicles. Extra requests take time because the proxy may solve a challenge for each one, and the run stops after about two minutes of paging with whatever it has saved. The Actor logs the number of requests used and warns when the search has more matches than the run saved.
 
 ## Tips for Best Results
 
@@ -166,7 +166,7 @@ Each band is one more request, so `max_pages` limits how many requests a run may
 - Start with a modest `results_wanted` limit to review the dataset fields before scheduling larger runs.
 - Check results promptly when comparing prices because rental availability and prices can change.
 - Do not expect more than the records available in Turo's single response, even if the search reports a larger total.
-- The default Apify Unblocker setting may consume proxy units. Review your Apify usage and change the proxy setting if needed.
+- The default residential proxy setting is billed per gigabyte. One search response is about 250 KB, so review your Apify usage and change the proxy setting if needed.
 
 ## Integrations and Exports
 
@@ -205,7 +205,7 @@ Yes. Create a schedule in Apify Console to run the Actor repeatedly. Keep in min
 
 ### Does this Actor use Apify Proxy by default?
 
-Yes. The default proxy setting uses Apify Unblocker because direct requests from the Apify environment were declined by Turo. Proxy usage can incur charges or consume account units. You can replace or disable the proxy setting in the Actor input.
+Yes, unless you change the setting. The default uses Apify residential proxies because Turo declines direct requests from the Apify environment. Residential proxy usage is billed per gigabyte. You can replace or disable the proxy setting in the Actor input.
 
 ### Is Turo Vehicle Scraper affiliated with Turo?
 

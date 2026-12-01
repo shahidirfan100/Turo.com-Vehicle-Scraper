@@ -43,11 +43,12 @@
     "proxyConfiguration": {
       "title": "Proxy configuration",
       "type": "object",
-      "description": "Uses Apify Unblocker by default for Turo requests. Proxy usage may incur Apify charges; replace or disable this setting if needed.",
+      "description": "Uses Apify residential proxies from the United States by default. Turo declines requests from datacenter addresses, and residential addresses answer in a few seconds. Proxy usage is billed per gigabyte.",
       "editor": "proxy",
       "default": {
         "useApifyProxy": true,
-        "apifyProxyGroups": ["UNBLOCKER"]
+        "apifyProxyGroups": ["RESIDENTIAL"],
+        "apifyProxyCountry": "US"
       }
     }
   },

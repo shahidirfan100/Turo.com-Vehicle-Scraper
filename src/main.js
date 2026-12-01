@@ -1,5 +1,6 @@
 import { Actor, log } from 'apify';
 import { Impit } from 'impit';
+import { CookieJar } from 'tough-cookie';
 
 import {
     buildPriceFilter,
@@ -12,11 +13,25 @@ import {
 } from './turo.js';
 
 const DEFAULT_SEARCH_URL = 'https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime=';
-const API_BASE = 'https://turo.com';
-const MAX_ATTEMPTS = 2;
+const API_BASE = process.env.TURO_API_BASE?.trim() || 'https://turo.com';
+const MAX_ATTEMPTS = 6;
 const REQUEST_TIMEOUT_MS = 70_000;
-const RETRY_DELAY_MS = 1_000;
-const PARTITION_TIME_BUDGET_MS = 180_000;
+const REQUEST_BUDGET_MS = 120_000;
+const SESSION_WARMUP_MS = 20_000;
+const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 12_000, 15_000];
+const PARTITION_TIME_BUDGET_MS = 120_000;
+
+// Navigation headers for the session warm-up. A search page loaded with JSON API headers is a
+// fingerprint mismatch the CDN can challenge on its own.
+const BROWSER_NAV_HEADERS = {
+    accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'accept-language': 'en-US,en;q=0.9',
+    'sec-fetch-dest': 'document',
+    'sec-fetch-mode': 'navigate',
+    'sec-fetch-site': 'none',
+    'sec-fetch-user': '?1',
+    'upgrade-insecure-requests': '1',
+};
 
 class TerminalRequestError extends Error {}
 
@@ -66,34 +81,55 @@ async function main() {
             && Actor.isAtHome()
         );
 
-        // Turo answers the JSON API only with a browser-sized request; a bare request waits on the
-        // CDN challenge far longer. Each attempt takes a fresh proxy session so a stale one is not reused.
-        async function fetchTuroJson(path, { method = 'GET', body, referer } = {}) {
+        // The CDN sets its bot cookie on the search page, so every attempt loads that page in its own
+        // proxy session before calling the API. Without it the API answers a fresh session with a 403
+        // challenge. All attempts share a time budget so a stalled challenge cannot push the run past
+        // the platform timeout.
+        async function fetchTuroJson(path, { method = 'GET', body, referer, deadline: callDeadline } = {}) {
             const requestUrl = new URL(path, API_BASE).href;
+            const pageUrl = referer || DEFAULT_SEARCH_URL;
             const headers = {
                 accept: '*/*',
                 'accept-language': 'en-US,en;q=0.9',
-                referer: referer || DEFAULT_SEARCH_URL,
+                referer: pageUrl,
                 'sec-fetch-dest': 'empty',
                 'sec-fetch-mode': 'cors',
                 'sec-fetch-site': 'same-origin',
                 ...(body === undefined ? {} : { 'content-type': 'application/json', origin: API_BASE }),
             };
+            const deadline = Math.min(Date.now() + REQUEST_BUDGET_MS, callDeadline ?? Infinity);
 
             let lastError;
+            let attempts = 0;
             for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+                const timeout = Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now());
+                if (timeout <= 0) break;
+
+                attempts += 1;
                 const proxyUrl = proxyConf ? await proxyConf.newUrl() : undefined;
                 const client = new Impit({
                     browser: 'chrome',
+                    cookieJar: new CookieJar(),
                     ignoreTlsErrors: usesUnblocker,
-                    timeout: REQUEST_TIMEOUT_MS,
+                    timeout,
                     ...(proxyUrl ? { proxyUrl } : {}),
                 });
 
                 try {
+                    await client.fetch(pageUrl, {
+                        timeout: Math.min(SESSION_WARMUP_MS, Math.max(deadline - Date.now(), 1)),
+                        headers: BROWSER_NAV_HEADERS,
+                    });
+                } catch (error) {
+                    log.debug(`Turo session warm-up failed (${error.message}); attempting the API request anyway.`);
+                }
+
+                try {
+                    const requestTimeout = Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now());
+                    if (requestTimeout <= 0) break;
                     const response = await client.fetch(requestUrl, {
                         method,
-                        timeout: REQUEST_TIMEOUT_MS,
+                        timeout: requestTimeout,
                         headers,
                         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                     });
@@ -105,21 +141,31 @@ async function main() {
                     if (isTerminalStatus(response.status)) {
                         throw new TerminalRequestError(`Turo rejected the request (HTTP ${response.status}).`);
                     }
-                    lastError = new Error(`HTTP ${response.status}${/json/i.test(contentType) ? '' : ' without JSON'}`);
+
+                    // The CDN answers a blocked challenge with a 5xx and no JSON, so keep the reason.
+                    const marker = response.headers.get('cf-mitigated') || response.headers.get('server') || '';
+                    let snippet = '';
+                    try {
+                        snippet = (await response.text()).replace(/\s+/g, ' ').slice(0, 120);
+                    } catch {
+                        snippet = '';
+                    }
+                    lastError = new Error(`HTTP ${response.status}${/json/i.test(contentType) ? '' : ' without JSON'}${marker ? ` (${marker})` : ''}${snippet ? `: ${snippet}` : ''}`);
                 } catch (error) {
                     if (error instanceof TerminalRequestError) throw error;
                     lastError = error;
                 }
 
-                if (attempt < MAX_ATTEMPTS) {
-                    log.warning(`Turo request to ${path} failed (${lastError.message}); retrying with a new proxy session.`);
+                const retryDelay = RETRY_DELAYS_MS[attempt - 1];
+                if (attempt < MAX_ATTEMPTS && retryDelay !== undefined && Date.now() + retryDelay < deadline) {
+                    log.warning(`Turo request to ${path} failed on attempt ${attempt}/${MAX_ATTEMPTS} (${lastError.message}); retrying with a new proxy session.`);
                     await new Promise((resolve) => {
-                        setTimeout(resolve, RETRY_DELAY_MS);
+                        setTimeout(resolve, retryDelay);
                     });
                 }
             }
 
-            throw new Error(`Turo request to ${path} failed after ${MAX_ATTEMPTS} attempts: ${lastError.message}`);
+            throw new Error(`Turo request to ${path} failed after ${attempts} attempt(s): ${lastError?.message ?? 'time budget exhausted'}`);
         }
 
         async function geocodeLocation(locationName, country) {
@@ -268,6 +314,7 @@ async function main() {
                         },
                     },
                     referer: sourceUrl,
+                    deadline: partitionDeadline,
                 });
             } catch (error) {
                 log.warning(`Price band ${minAmount}-${maxAmount} failed (${error.message}); keeping the results already saved.`);

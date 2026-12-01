@@ -15,15 +15,17 @@ Public Turo vehicle search on `https://turo.com`, collected as JSON from Turo's 
 
 - Endpoint: `https://turo.com/api/v2/search`
 - Method: `POST`
-- Authentication: none. No API key, login, cookie, or token is required.
-- Gate: the CDN answers this endpoint with JSON only for a browser-sized request. Measured 2026-11-21 from Apify containers with the `UNBLOCKER` group, one request per fresh session:
+- Authentication: none. The CDN sets bot cookies (`td_dv_uid`, `__cf_bm`) on the first HTML response, and a session that carries them is answered without a challenge.
+- Gate: the CDN answers this endpoint with JSON only for a browser-sized request, and it challenges some fresh sessions until the page has set its cookie. Measured on 2026-11-21 and 2026-12-01:
 
 | Request shape | Samples | Result |
 |---|---:|---|
 | `content-type` + `referer` only | 1 | HTTP 200 JSON after 36.7 s |
 | Browser-sized headers (table below) | 10 | HTTP 200 JSON in 4.4, 7.8, 21.5, 28.6, 29.8, 32.3, 37.7, 39.9, 52.5 s and one 502 after 60 s |
+| Browser-sized headers after a page load in the same session (2026-12-01, residential) | 12 | HTTP 200 JSON every time in 1.9-3.2 s, 200 vehicles, `totalHits` 9044 |
 
-- A browser-sized request from a residential connection returned HTTP 200 with no proxy at all. The header set, not the proxy, is what the CDN checks first; the proxy is still required from Apify's datacenter IPs.
+- A browser-sized request from a residential connection returned HTTP 200 with no proxy at all. The header set, not the proxy, is what the CDN checks first; the proxy is still required from Apify's datacenter IPs. Apify's residential group answers in 2-3 s, while the Unblocker group takes 14-45 s and returns empty-bodied 502s in bursts.
+- The search page response sets `td_dv_uid` and `__cf_bm`. The page itself carries no vehicle data (95 KB app shell), so it is used only to warm the session before the API call.
 - Request body: `filters` with `age`, `dates` when selected, `engines`, `features`, `location`, `makes`, `models`, `tmvTiers`, and `types`; plus `flexibleType`, `searchDurationType`, and `sorts`.
 - Evidence marker: HTTP 200 with `content-type: application/json`, a `vehicles` array, `totalHits`, and `searchId`.
 
@@ -41,10 +43,12 @@ Public Turo vehicle search on `https://turo.com`, collected as JSON from Turo's 
 | `sec-fetch-mode` | `cors` |
 | `sec-fetch-site` | `same-origin` |
 | Body | JSON search body described above |
-| Timeout | 70 s per attempt, 2 attempts, a new proxy session per attempt |
+| Session | Each attempt: new proxy session, then `GET` the search URL with navigation headers into a cookie jar, then the API call on the same client |
+| Retries | up to 6 attempts, delays 2/4/8/12/15 s, one shared 120 s budget per call; only 400/401/404 are terminal |
 | Transport | `impit` with the `chrome` profile, `ignoreTlsErrors` only while the Unblocker group is active |
+| Base URL | `https://turo.com`; `TURO_API_BASE` overrides it for the local mock checks |
 
-Supporting endpoints use the same header set without `content-type` and `origin`:
+Supporting endpoints use the same header set and warm-up without `content-type` and `origin`:
 
 - `GET /api/v1/location/geocode?location=<name>` returns an array with `geometry.location` and `addressComponents`.
 - `GET /api/search/makes?country=<CC>` returns a JSON string array of makes.
@@ -61,7 +65,7 @@ The search response contains no cursor, page number, or offset, and `page`, `pag
 - The search response reports `aggregations.priceHistogram.minimum`, `maximum`, and `increment`, which bound the price axis for that query (80-590, step 1 for the Los Angeles default).
 - Bands over that axis return disjoint result sets: five bands of 0-75, 75-150, 150-300, 300-600, and 600-1200 produced 798 unique vehicles with 3 boundary overlaps out of roughly 1000 returned records.
 
-The Actor therefore starts from the two halves of the reported price range, takes up to 200 vehicles per band, and splits a band again when its `totalHits` still exceeds the vehicles it returned. `max_pages` caps the number of search requests and a 180 s paging budget stops a run before it approaches the test timeout. A single request remains the default and is all that is needed when `results_wanted` is 200 or less.
+The Actor therefore starts from the two halves of the reported price range, takes up to 200 vehicles per band, and splits a band again when its `totalHits` still exceeds the vehicles it returned. `max_pages` caps the number of search requests and a 120 s paging budget stops a run before it approaches the test timeout. A single request remains the default and is all that is needed when `results_wanted` is 200 or less.
 
 ## Field mapping to dataset fields
 
@@ -86,6 +90,21 @@ The Actor therefore starts from the two halves of the reported price range, take
 
 Absent, null, and empty values are omitted; `0` and `false` are kept.
 
+## Session and profile matrix
+
+One variable per row; record count is the number of vehicles returned by one search. Every measurement is from 2026-12-01 unless dated otherwise.
+
+| # | Profile and proxy | Session | Result |
+|---|---|---|---|
+| 1 | `chrome`, no proxy | API headers only, no page load | 200 JSON, 200 vehicles, 2.4 s, 1 of 1 |
+| 2 | `chrome`, no proxy | Page load, then the API call in the same session | 200 JSON, 200 vehicles, 1.9-3.2 s, 12 of 12 |
+| 3 | `chrome`, Apify Unblocker | API headers only, fresh session per attempt | 200 JSON in 4-52 s, one 502 in 10 (2026-11-21); two empty-bodied 502s at about 50 s each on the first failing run |
+| 4 | `chrome`, Apify Unblocker | Page load then the API call, up to 6 attempts in 120 s | 2 of 3 platform runs succeeded, one after 4 retries and one failing with six 502s; each request took 14-45 s |
+| 5 | `chrome` (impit `firefox` also tried) | API headers | `firefox` timed out at 30 s (2026-11-21), not used |
+| 6 | `chrome`, Apify residential US | Page load then the API call on every attempt | 4 of 4 platform runs succeeded with no retry, 1.6-3 s each, 20 records |
+| 7 | `chrome`, Apify residential US | API headers only on the first attempt, warm-up on retries | 5 search calls: two 403 challenges on a cold first attempt, each cleared by the warmed retry |
+
+Row 6 is the default. Rows 6 and 7 differ only in whether the first attempt loads the page: without the page cookie the CDN answered 403 twice, and with it every attempt passed. The Unblocker group is what fails here, not the request shape, so it is not the default.
 ## Rejected candidates
 
 | Candidate | Observation | Decision |
@@ -95,7 +114,7 @@ Absent, null, and empty values are omitted; `0` and `false` are kept.
 | `GET /api/v2/search/filters` | HTTP 200 in 288 ms, filters only | Not a listing source |
 | Headful browser fallback | Worked: 200 JSON in about 3 s after a 10-16 s page load, but required a 200 MB browser build, Xvfb, 2048 MB of memory, and about 35 s per fallback | Removed 2026-11-21; the header fix makes it unnecessary |
 | Bare API headers | 200 JSON, but the CDN challenge took 36.7 s | Superseded by the browser-sized header set |
-| Reusing one proxy session | 30 s, 23 s, 30 s in one session; later 60 s 502, 21.5 s, 39.9 s | No warm-session benefit, so each attempt takes a fresh session |
+| Reusing one proxy IP across attempts | 30 s, 23 s, 30 s in one session; later 60 s 502, 21.5 s, 39.9 s | No latency benefit, so each attempt takes a fresh proxy session; only the CDN cookie is carried inside an attempt |
 | Unblocker with a US exit country | 28.6 s, 32.3 s, 4.6 s | No clear benefit, country left unset |
 | `impit` `firefox` profile | Timed out at 30 s | Not used |
 | Residential proxy without Unblocker | HTTP 403 on the API | Not used |
@@ -113,9 +132,20 @@ Absent, null, and empty values are omitted; `0` and `false` are kept.
 | 2026-11-21 | `0cTPUlB0UuukChBl2` | `page.evaluate: TimeoutError: signal timed out` after 30 s | Missing page session, and the error did not name the endpoint | Errors now name the endpoint and status |
 | 2026-11-21 | `0EpU2e9QZizwT5Qqr` | `Executable doesn't exist at /pw-browsers/chromium-1243/chrome-linux64/chrome` | The base image only shipped the headless shell for the browser revision | Dockerfile installed the browser build (removed with the browser) |
 | 2026-11-21 | build `LtyXdU9R2aUTfk44j` | Direct HTTP timed out twice (15 s each), then about 35 s of browser startup, before data was saved | Bare-header request waited on the CDN challenge | Browser removed; browser-sized headers sent; 70 s per attempt, 2 attempts |
+| 2026-12-01 | `vfOyqUACKI6tToZDC` | three 502s, run failed after 46 s with 74 s of the budget unused | The attempt cap was 3 while the time budget was 120 s | Attempts raised to 6 with a 2/4/8/12/15 s backoff, still inside the same budget |
+| 2026-12-01 | `SLV7J0kHx6ewYpITf` | six 502s in 120 s, run failed | The Unblocker group returned an empty-bodied 502 for every session during that window | Default proxy changed to the residential group, which answered in 2-3 s on the same build |
+| 2026-12-01 | `ccwE8yptm47rUTnK3`, `82J9ex8C2Mef5G7Tf` | a cold first attempt answered 403 with the Cloudflare challenge page, then the warmed retry passed | The API call went out before the session had the page cookie the CDN sets | The search page is now loaded in every attempt, before the API call |
+| 2026-12-01 | build `g3Gk2UMUuok1EbqIS` | `/api/v2/search` HTTP 502 without JSON on both attempts, 52 s and 46 s, run failed | Cause could not be isolated at the time: every attempt was a JSON `POST` from a brand-new Unblocker session with no CDN cookie, the Unblocker returned empty-bodied 502s, and the error kept no response detail | Page warm-up with its own navigation headers into a cookie jar per attempt, 3 attempts inside a 120 s budget, and the failure log now records status, `server` / `cf-mitigated`, and 120 body characters |
 
 ## Apify verification
 
+- 2026-12-01, builds 1.0.15 and 1.0.16, image `apify/actor-node:22`, 1024 MB, residential proxy default, no browser:
+  - `qoj33mLglXdyzys46` (1.0.16), default input: SUCCEEDED in 2 s after container start, 20 records, no retries.
+  - `RgtxykGRvGwY2o6DM`, `Cb4KsLHQsZ96PYRCU`, `WsDxd5CuwSxALpDwZ`, `vD6de3lXNz2cjaSxt` (1.0.15), default input: SUCCEEDED in 2-3 s each, 20 records, no retries.
+  - `v8UgJ3MWRkew1kAoW`, `keyword: "Tesla Model 3"`, `location: "Los Angeles"`, `results_wanted: 3`: SUCCEEDED in 3 s, 3 records, 332 reported matches.
+  - `82J9ex8C2Mef5G7Tf`, `results_wanted: 250`, `max_pages: 4`: SUCCEEDED in 8 s, 250 unique records from 3 search requests.
+  - Earlier on the same day, build 1.0.13 with the Unblocker group: `Pi1KJ7QVQU4QRgxpb` succeeded after 4 retries, `elqL40zAR8AWJKNIt` after 1, `SLV7J0kHx6ewYpITf` failed with six 502s.
+- 2026-12-01, local Windows with no proxy: URL mode saved 5 of 5 records in one request; keyword plus location saved 3 of 3 from 332 matches; `results_wanted: 250` saved 250 unique records from 3 requests. A local mock API answering 502 twice and 200 once saved its record on the third attempt; a mock answering 200 with HTML failed after 6 attempts with exit code 1 and no dataset items.
 - 2026-11-21, build 1.0.7, image `apify/actor-node:22`, 1024 MB, no browser:
   - `QKSeVwyv1umH1vkwi`, input `{}`: SUCCEEDED in 29 s, 20 records, no retry warnings.
   - `IdFrahEbhAcNv9KaI`, `keyword: "Tesla Model 3"`, `location: "Los Angeles"`, `results_wanted: 5`: SUCCEEDED in 39 s, 5 records, 324 reported matches.
