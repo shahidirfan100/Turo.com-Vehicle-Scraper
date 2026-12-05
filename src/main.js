@@ -56,7 +56,7 @@ async function main() {
             ? input.max_pages
             : 1;
         const { proxyConfiguration } = input;
-        const requestedProfile = String(input.browser_profile || '').trim();
+        const requestedProfile = String(process.env.IMPIT_BROWSER || '').trim();
         const browserProfile = IMPIT_PROFILES.has(requestedProfile) ? requestedProfile : 'chrome';
         const proxyGroups = proxyConfiguration?.apifyProxyGroups ?? proxyConfiguration?.groups ?? [];
         const requestsUnblocker = Array.isArray(proxyGroups) && proxyGroups.includes('UNBLOCKER');

@@ -64,7 +64,6 @@ When using the Console form, clear the prefilled URL if you want to run a URL-on
 | `location` | String | No | - | City or place name. Can be used alone or together with `keyword`; takes precedence over `url`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of results to save from the available search response. Minimum: `1`. |
 | `max_pages` | Integer | No | `1` | Maximum Turo search requests. Turo returns at most 200 vehicles per request, so a higher value lets the Actor page through more results with price bands. Extra requests take longer because the proxy may solve a challenge for each one. |
-| `browser_profile` | String | No | `chrome` | HTTP fingerprint profile used for Turo requests. Leave as `chrome`; the other values are diagnostics. |
 | `proxyConfiguration` | Object | No | Apify residential, United States | Proxy configuration. Turo declines direct requests from Apify and is slow to answer through the Unblocker group, so the default uses residential addresses. Proxy usage is billed per gigabyte; replace or disable the setting if appropriate for your account. |
 
 If no search input is provided, the Actor uses the Los Angeles URL shown as the default. A supplied keyword and/or location takes priority over the URL. Keyword-only searches use the United States as the country scope; a supplied location is resolved to its search area.

@@ -45,7 +45,7 @@ Public Turo vehicle search on `https://turo.com`, collected as JSON from Turo's 
 | Body | JSON search body described above |
 | Session | Each attempt: new proxy session, then `GET` the search URL with navigation headers into a cookie jar, then the API call on the same client |
 | Retries | up to 10 attempts, flat 2 s delay, one shared 240 s budget per call; only 400/401/404 are terminal |
-| Transport | `impit` with the `chrome` profile, `ignoreTlsErrors` only while the Unblocker group is active |
+| Transport | `impit` with the `chrome` profile; `IMPIT_BROWSER` overrides it internally for diagnostics, `ignoreTlsErrors` only while the Unblocker group is active |
 | Base URL | `https://turo.com`; `TURO_API_BASE` overrides it for the local mock checks |
 
 Supporting endpoints use the same header set and warm-up without `content-type` and `origin`:
@@ -139,7 +139,7 @@ Row 6 is the default. Rows 6 and 7 differ only in whether the first attempt load
 
 ## Apify verification
 
-- 2026-12-05, build 1.0.18, residential US, six impit profiles with 2 runs each: 12/12 succeeded. `chrome` and `chrome151` needed no retry (3-6 s); `chrome142` needed 0-4 retries (4-15 s); `firefox` 2-3 (11-14 s); `firefox144` 6-8 (22-33 s); `firefox158` 0 (3 s). Before the attempt cap was raised from 6 to 10, three of the same 12 samples failed with six consecutive 403 challenge pages. The profile is not the lever; the number of fresh proxy sessions is.
+- 2026-12-05, build 1.0.18, residential US, six impit profiles (internal `IMPIT_BROWSER`, not an input) with 2 runs each: 12/12 succeeded. `chrome` and `chrome151` needed no retry (3-6 s); `chrome142` needed 0-4 retries (4-15 s); `firefox` 2-3 (11-14 s); `firefox144` 6-8 (22-33 s); `firefox158` 0 (3 s). Before the attempt cap was raised from 6 to 10, three of the same 12 samples failed with six consecutive 403 challenge pages. The profile is not the lever; the number of fresh proxy sessions is. Keyword, location, and keyword+location each passed 2/2 runs with 3 records (2,687 / 6,934 / 327 reported matches).
 - 2026-12-01, builds 1.0.15 and 1.0.16, image `apify/actor-node:22`, 1024 MB, residential proxy default, no browser:
   - `qoj33mLglXdyzys46` (1.0.16), default input: SUCCEEDED in 2 s after container start, 20 records, no retries.
   - `RgtxykGRvGwY2o6DM`, `Cb4KsLHQsZ96PYRCU`, `WsDxd5CuwSxALpDwZ`, `vD6de3lXNz2cjaSxt` (1.0.15), default input: SUCCEEDED in 2-3 s each, 20 records, no retries.
