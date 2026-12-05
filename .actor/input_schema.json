@@ -40,6 +40,14 @@
       "default": 1,
       "editor": "number"
     },
+    "browser_profile": {
+      "title": "Browser profile",
+      "type": "string",
+      "description": "HTTP fingerprint profile used for Turo requests. Chrome is the default; the other values are for diagnostics.",
+      "editor": "select",
+      "default": "chrome",
+      "enum": ["chrome", "chrome151", "chrome142", "firefox", "firefox144", "firefox158"]
+    },
     "proxyConfiguration": {
       "title": "Proxy configuration",
       "type": "object",

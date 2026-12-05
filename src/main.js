@@ -14,12 +14,13 @@ import {
 
 const DEFAULT_SEARCH_URL = 'https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime=';
 const API_BASE = process.env.TURO_API_BASE?.trim() || 'https://turo.com';
-const MAX_ATTEMPTS = 6;
-const REQUEST_TIMEOUT_MS = 70_000;
-const REQUEST_BUDGET_MS = 120_000;
-const SESSION_WARMUP_MS = 20_000;
-const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 12_000, 15_000];
+const MAX_ATTEMPTS = 10;
+const REQUEST_TIMEOUT_MS = 45_000;
+const REQUEST_BUDGET_MS = 240_000;
+const SESSION_WARMUP_MS = 10_000;
+const RETRY_DELAYS_MS = [2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000];
 const PARTITION_TIME_BUDGET_MS = 120_000;
+const IMPIT_PROFILES = new Set(['chrome', 'chrome151', 'chrome142', 'firefox', 'firefox144', 'firefox158']);
 
 // Navigation headers for the session warm-up. A search page loaded with JSON API headers is a
 // fingerprint mismatch the CDN can challenge on its own.
@@ -55,6 +56,8 @@ async function main() {
             ? input.max_pages
             : 1;
         const { proxyConfiguration } = input;
+        const requestedProfile = String(input.browser_profile || '').trim();
+        const browserProfile = IMPIT_PROFILES.has(requestedProfile) ? requestedProfile : 'chrome';
         const proxyGroups = proxyConfiguration?.apifyProxyGroups ?? proxyConfiguration?.groups ?? [];
         const requestsUnblocker = Array.isArray(proxyGroups) && proxyGroups.includes('UNBLOCKER');
 
@@ -108,7 +111,7 @@ async function main() {
                 attempts += 1;
                 const proxyUrl = proxyConf ? await proxyConf.newUrl() : undefined;
                 const client = new Impit({
-                    browser: 'chrome',
+                    browser: browserProfile,
                     cookieJar: new CookieJar(),
                     ignoreTlsErrors: usesUnblocker,
                     timeout,

@@ -13,16 +13,16 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
-    "apify": "^3.7.2",
-    "impit": "^0.14.5",
-    "tough-cookie": "^6.0.2"
+    "apify": "^4.0.0",
+    "impit": "^0.14.9",
+    "tough-cookie": "^6.1.0"
   },
   "devDependencies": {
-    "@apify/eslint-config": "^2.0.0",
-    "eslint": "^9.29.0",
-    "eslint-config-prettier": "^10.1.5",
-    "prettier": "^3.5.3",
-    "vitest": "^4.1.0"
+    "@apify/eslint-config": "^2.0.6",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.9",
+    "prettier": "^3.10.2",
+    "vitest": "^5.1.2"
   },
   "author": "Shahid Irfan",
   "license": "ISC"
