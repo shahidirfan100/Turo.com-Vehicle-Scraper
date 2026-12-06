@@ -18,3 +18,4 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm --ignore-scripts test
+      - run: node --test qa/actor-matrix.mjs
