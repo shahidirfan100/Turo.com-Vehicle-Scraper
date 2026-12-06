@@ -338,8 +338,8 @@ async function main() {
             }
         }
 
-        // A saturated search must not lose its first batch when every band request failed.
-        if (canPartition && saved === 0) {
+        // Keep unused rows from the successful first search when bands return too few.
+        if (canPartition && saved < resultsWanted) {
             await saveVehicles(firstBatch);
         }
 
