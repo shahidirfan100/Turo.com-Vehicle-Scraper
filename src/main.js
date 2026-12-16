@@ -5,9 +5,12 @@ import { CookieJar } from 'tough-cookie';
 import {
     buildPriceFilter,
     buildSearchBody,
+    extractApiErrorDetail,
+    extractVehicles,
     isTerminalStatus,
     keywordToFilters,
     mapVehicle,
+    parseRetryAfter,
     parseTuroSearchUrl,
     resolveTuroSearchInput,
 } from './turo.js';
@@ -18,7 +21,8 @@ const MAX_ATTEMPTS = 10;
 const REQUEST_TIMEOUT_MS = 45_000;
 const REQUEST_BUDGET_MS = 240_000;
 const SESSION_WARMUP_MS = 10_000;
-const RETRY_DELAYS_MS = [2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000];
+const RETRY_DELAY_MS = 2_000;
+const RETRY_JITTER_MS = 300;
 const PARTITION_TIME_BUDGET_MS = 120_000;
 const IMPIT_PROFILES = new Set(['chrome', 'chrome151', 'chrome142', 'firefox', 'firefox144', 'firefox158']);
 
@@ -84,10 +88,36 @@ async function main() {
             && Actor.isAtHome()
         );
 
-        // The CDN sets its bot cookie on the search page, so every attempt loads that page in its own
-        // proxy session before calling the API. Without it the API answers a fresh session with a 403
-        // challenge. All attempts share a time budget so a stalled challenge cannot push the run past
-        // the platform timeout.
+        let activeSession = null;
+
+        async function createSession() {
+            const proxyUrl = proxyConf ? await proxyConf.newUrl() : undefined;
+            const client = new Impit({
+                browser: browserProfile,
+                cookieJar: new CookieJar(),
+                ignoreTlsErrors: usesUnblocker,
+                timeout: REQUEST_TIMEOUT_MS,
+                ...(proxyUrl ? { proxyUrl } : {}),
+            });
+            return { client };
+        }
+
+        async function warmSession(session, pageUrl, deadline) {
+            const timeout = Math.min(SESSION_WARMUP_MS, Math.max(deadline - Date.now(), 1));
+            try {
+                const response = await session.client.fetch(pageUrl, {
+                    timeout,
+                    headers: BROWSER_NAV_HEADERS,
+                });
+                log.debug(`Turo session warm-up returned HTTP ${response.status}.`);
+            } catch (error) {
+                log.debug(`Turo session warm-up failed (${error.message}); attempting the API request anyway.`);
+            }
+        }
+
+        // The CDN sets its bot cookie on the search page, so a new session loads that page before
+        // calling the API. Once a session is warm, later API calls in the run reuse it; a failed
+        // request drops it so the next attempt gets a fresh proxy session and warm-up.
         async function fetchTuroJson(path, { method = 'GET', body, referer, deadline: callDeadline } = {}) {
             const requestUrl = new URL(path, API_BASE).href;
             const pageUrl = referer || DEFAULT_SEARCH_URL;
@@ -104,33 +134,26 @@ async function main() {
 
             let lastError;
             let attempts = 0;
+            let session = activeSession;
             for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
                 const timeout = Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now());
                 if (timeout <= 0) break;
 
                 attempts += 1;
-                const proxyUrl = proxyConf ? await proxyConf.newUrl() : undefined;
-                const client = new Impit({
-                    browser: browserProfile,
-                    cookieJar: new CookieJar(),
-                    ignoreTlsErrors: usesUnblocker,
-                    timeout,
-                    ...(proxyUrl ? { proxyUrl } : {}),
-                });
-
-                try {
-                    await client.fetch(pageUrl, {
-                        timeout: Math.min(SESSION_WARMUP_MS, Math.max(deadline - Date.now(), 1)),
-                        headers: BROWSER_NAV_HEADERS,
-                    });
-                } catch (error) {
-                    log.debug(`Turo session warm-up failed (${error.message}); attempting the API request anyway.`);
+                if (!session) {
+                    session = await createSession();
+                    await warmSession(session, pageUrl, deadline);
                 }
 
+                let retryAfterMs = 0;
                 try {
                     const requestTimeout = Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now());
-                    if (requestTimeout <= 0) break;
-                    const response = await client.fetch(requestUrl, {
+                    if (requestTimeout <= 0) {
+                        session = null;
+                        activeSession = null;
+                        break;
+                    }
+                    const response = await session.client.fetch(requestUrl, {
                         method,
                         timeout: requestTimeout,
                         headers,
@@ -139,28 +162,37 @@ async function main() {
                     const contentType = response.headers.get('content-type') || '';
 
                     if (response.ok && /json/i.test(contentType)) {
-                        return await response.json();
+                        const data = await response.json();
+                        activeSession = session;
+                        return data;
+                    }
+
+                    let responseText = '';
+                    try {
+                        responseText = await response.text();
+                    } catch {
+                        responseText = '';
                     }
                     if (isTerminalStatus(response.status)) {
-                        throw new TerminalRequestError(`Turo rejected the request (HTTP ${response.status}).`);
+                        activeSession = null;
+                        const detail = extractApiErrorDetail(responseText);
+                        throw new TerminalRequestError(`Turo rejected the request (HTTP ${response.status}${detail ? `: ${detail}` : ''}).`);
                     }
 
                     // The CDN answers a blocked challenge with a 5xx and no JSON, so keep the reason.
                     const marker = response.headers.get('cf-mitigated') || response.headers.get('server') || '';
-                    let snippet = '';
-                    try {
-                        snippet = (await response.text()).replace(/\s+/g, ' ').slice(0, 120);
-                    } catch {
-                        snippet = '';
-                    }
+                    const snippet = responseText.replace(/\s+/g, ' ').slice(0, 120);
                     lastError = new Error(`HTTP ${response.status}${/json/i.test(contentType) ? '' : ' without JSON'}${marker ? ` (${marker})` : ''}${snippet ? `: ${snippet}` : ''}`);
+                    retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
                 } catch (error) {
                     if (error instanceof TerminalRequestError) throw error;
                     lastError = error;
                 }
 
-                const retryDelay = RETRY_DELAYS_MS[attempt - 1];
-                if (attempt < MAX_ATTEMPTS && retryDelay !== undefined && Date.now() + retryDelay < deadline) {
+                activeSession = null;
+                session = null;
+                const retryDelay = Math.max(RETRY_DELAY_MS, retryAfterMs) + Math.floor(Math.random() * RETRY_JITTER_MS);
+                if (attempt < MAX_ATTEMPTS && Date.now() + retryDelay < deadline) {
                     log.warning(`Turo request to ${path} failed on attempt ${attempt}/${MAX_ATTEMPTS} (${lastError.message}); retrying with a new proxy session.`);
                     await new Promise((resolve) => {
                         setTimeout(resolve, retryDelay);
@@ -168,6 +200,7 @@ async function main() {
                 }
             }
 
+            activeSession = null;
             throw new Error(`Turo request to ${path} failed after ${attempts} attempt(s): ${lastError?.message ?? 'time budget exhausted'}`);
         }
 
@@ -192,19 +225,25 @@ async function main() {
         let search;
         let resolvedLocation;
         let sourceUrl;
+        let keywordFilters = { makes: [], models: [], types: [], engines: [] };
 
         if (keyword || locationInput) {
-            const country = 'US';
-            const keywordFilters = keyword
-                ? keywordToFilters(keyword, await fetchTuroJson(`/api/search/makes?country=${country}`))
-                : { makes: [], models: [], types: [] };
+            const defaultCountry = 'US';
             resolvedLocation = locationInput
-                ? await geocodeLocation(locationInput, country)
-                : { country, type: 'country' };
+                ? await geocodeLocation(locationInput, defaultCountry)
+                : { country: defaultCountry, type: 'country' };
+            if (keyword) {
+                const makesCountry = resolvedLocation.country || defaultCountry;
+                const availableMakes = await fetchTuroJson(`/api/search/makes?country=${encodeURIComponent(makesCountry)}`);
+                if (!Array.isArray(availableMakes)) {
+                    log.warning(`Turo makes response was not an array; keyword "${keyword}" will be matched without the make list.`);
+                }
+                keywordFilters = keywordToFilters(keyword, Array.isArray(availableMakes) ? availableMakes : []);
+            }
             search = {
                 country: resolvedLocation.country,
                 age: 30,
-                engines: [],
+                engines: keywordFilters.engines,
                 features: [],
                 makes: keywordFilters.makes,
                 models: keywordFilters.models,
@@ -228,20 +267,53 @@ async function main() {
             sourceUrl = search.url;
         }
 
-        const searchBody = buildSearchBody(search, resolvedLocation);
-        const searchData = await fetchTuroJson('/api/v2/search', {
+        let searchBody = buildSearchBody(search, resolvedLocation);
+        let searchData = await fetchTuroJson('/api/v2/search', {
             method: 'POST',
             body: searchBody,
             referer: sourceUrl,
         });
 
-        if (!Array.isArray(searchData.vehicles)) {
-            const responseKeys = Object.keys(searchData).slice(0, 20).join(', ');
+        const extracted = extractVehicles(searchData);
+        if (!extracted) {
+            const responseKeys = Object.keys(searchData || {}).slice(0, 20).join(', ');
             throw new Error(`Turo search response did not include a vehicles array. Response keys: ${responseKeys || 'none'}.`);
+        }
+        if (extracted.key !== 'vehicles') {
+            log.warning(`Turo search response used "${extracted.key}" instead of "vehicles"; continuing.`);
+        }
+
+        let requestsUsed = 1;
+        let firstBatch = extracted.vehicles;
+
+        // A typed model can be more specific than Turo's exact model filter. Fall back once to the
+        // same make so a near-match such as "Tesla Model 3 Long Range" still returns its make.
+        if (firstBatch.length === 0 && keyword && keywordFilters.makes.length > 0 && keywordFilters.models.length > 0) {
+            log.warning(`No Turo matches for "${keyword}" with the model filter; retrying with the make only.`);
+            const broaderBody = {
+                ...searchBody,
+                filters: { ...searchBody.filters, models: [] },
+            };
+            const broaderData = await fetchTuroJson('/api/v2/search', {
+                method: 'POST',
+                body: broaderBody,
+                referer: sourceUrl,
+            });
+            requestsUsed += 1;
+            const broader = extractVehicles(broaderData);
+            if (broader) {
+                if (broader.key !== 'vehicles') {
+                    log.warning(`Turo search response used "${broader.key}" instead of "vehicles"; continuing.`);
+                }
+                searchBody = broaderBody;
+                searchData = broaderData;
+                firstBatch = broader.vehicles;
+            } else {
+                log.warning('Turo model fallback response did not include a vehicles array; keeping the original result.');
+            }
         }
 
         let saved = 0;
-        let requestsUsed = 1;
         const seenIds = new Set();
 
         async function saveVehicles(vehicleList) {
@@ -267,7 +339,6 @@ async function main() {
         // One search response holds at most 200 vehicles and has no cursor, so requests beyond the
         // first page come from splitting the reported price range into disjoint bands. When bands
         // are used, the unfiltered first batch is kept only as a source of the price histogram.
-        const firstBatch = searchData.vehicles;
         const totalHits = searchData.totalHits ?? 'unknown';
         const histogram = searchData.aggregations?.priceHistogram;
         const currencyCode = histogram?.minimum?.currencyCode || firstBatch[0]?.avgDailyPrice?.currency;
@@ -324,15 +395,19 @@ async function main() {
                 continue;
             }
 
-            if (!Array.isArray(bandData.vehicles)) {
+            const bandExtracted = extractVehicles(bandData);
+            if (!bandExtracted) {
                 log.warning(`Price band ${minAmount}-${maxAmount} returned no vehicles array; keeping the results already saved.`);
                 continue;
             }
+            if (bandExtracted.key !== 'vehicles') {
+                log.warning(`Price band response used "${bandExtracted.key}" instead of "vehicles"; continuing.`);
+            }
 
-            await saveVehicles(bandData.vehicles);
+            await saveVehicles(bandExtracted.vehicles);
 
             if (saved >= resultsWanted) break;
-            if ((bandData.totalHits ?? 0) > bandData.vehicles.length && maxAmount - minAmount > increment) {
+            if ((bandData.totalHits ?? 0) > bandExtracted.vehicles.length && maxAmount - minAmount > increment) {
                 const middle = Math.floor((minAmount + maxAmount) / 2);
                 bandQueue.push([minAmount, middle], [middle + increment, maxAmount]);
             }
@@ -345,6 +420,9 @@ async function main() {
 
         if (saved === 0) {
             log.info('The Turo search returned no matching vehicles.');
+            if (keyword) {
+                log.warning('The keyword did not match Turo filters; try a make, model, vehicle type, or fuel type such as "Tesla Model 3", "SUV", or "electric".');
+            }
         }
 
         if (saved < resultsWanted && Number(searchData.totalHits) > saved) {

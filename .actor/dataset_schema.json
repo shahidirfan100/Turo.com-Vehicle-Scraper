@@ -13,20 +13,55 @@
       "vehicle_url": { "title": "Vehicle URL", "type": "string" },
       "avg_daily_price": { "title": "Average daily price", "type": "number" },
       "price_currency": { "title": "Currency", "type": "string" },
+      "estimated_quote": { "title": "Estimated quote", "type": "object" },
       "rating": { "title": "Rating", "type": "number" },
       "completed_trips": { "title": "Completed trips", "type": "integer" },
+      "host_id": { "title": "Host ID", "type": "integer" },
+      "number_of_seats": { "title": "Number of seats", "type": "integer" },
+      "large_luggage_capacity": { "title": "Large luggage capacity", "type": "integer" },
       "is_all_star_host": { "title": "All-Star Host", "type": "boolean" },
       "is_new_listing": { "title": "New listing", "type": "boolean" },
+      "is_favorited_by_searcher": { "title": "Favorited by searcher", "type": "boolean" },
       "availability_start": { "title": "Availability start", "type": "string" },
       "availability_end": { "title": "Availability end", "type": "string" },
       "location_city": { "title": "City", "type": "string" },
       "location_state": { "title": "State", "type": "string" },
       "location_country": { "title": "Country", "type": "string" },
+      "location_latitude": { "title": "Latitude", "type": "number" },
+      "location_longitude": { "title": "Longitude", "type": "number" },
+      "location_id": { "title": "Location ID", "type": "integer" },
+      "location_slug": { "title": "Location slug", "type": "string" },
       "location_distance_miles": { "title": "Distance from search", "type": "number" },
       "is_delivery": { "title": "Delivery available", "type": "boolean" },
+      "reservation_delivery_type": { "title": "Reservation delivery type", "type": "string" },
       "image_urls": { "title": "Images", "type": "array", "items": { "type": "string" } },
+      "image_url_templates": { "title": "Image URL templates", "type": "array", "items": { "type": "string" } },
       "badges": { "title": "Badges", "type": "array", "items": { "type": "string" } },
+      "badge_details": {
+        "title": "Badge details",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": { "type": "string" },
+            "type": { "type": "string" },
+            "variant": { "type": "string" },
+            "variant_role": { "type": "string" }
+          }
+        }
+      },
       "tags": { "title": "Tags", "type": "array", "items": { "type": "string" } },
+      "tag_details": {
+        "title": "Tag details",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": { "type": "string" },
+            "type": { "type": "string" }
+          }
+        }
+      },
       "search_id": { "title": "Search ID", "type": "string" },
       "source_url": { "title": "Search URL", "type": "string" }
     }
@@ -44,6 +79,7 @@
           "price_currency",
           "rating",
           "completed_trips",
+          "number_of_seats",
           "location_city",
           "location_state",
           "location_distance_miles",
@@ -61,6 +97,7 @@
           "price_currency": { "label": "Currency", "format": "text" },
           "rating": { "label": "Rating", "format": "number" },
           "completed_trips": { "label": "Completed trips", "format": "number" },
+          "number_of_seats": { "label": "Seats", "format": "number" },
           "location_city": { "label": "City", "format": "text" },
           "location_state": { "label": "State", "format": "text" },
           "location_distance_miles": { "label": "Distance (miles)", "format": "number" },

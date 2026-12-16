@@ -7,7 +7,7 @@
     "url": {
       "title": "Turo search URL",
       "type": "string",
-      "description": "A Turo search-results URL. A supplied keyword or location takes precedence over this URL; when omitted, the default Los Angeles search is used.",
+      "description": "A Turo search-results URL, including daily or monthly (long-duration) trip dates and sort/filter parameters. A supplied keyword or location takes precedence over this URL; when omitted, the default Los Angeles search is used.",
       "editor": "textfield",
       "default": "https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime=",
       "prefill": "https://turo.com/us/en/search?age=30&country=US&defaultZoomLevel=11&deliveryLocationType=googlePlace&endDate=&endTime=&flexibleType=NOT_FLEXIBLE&isMapSearch=false&itemsPerPage=200&latitude=34.0549076&location=Los%20Angeles&locationType=CITY&longitude=-118.242643&monthlyEndDate=01%2F12%2F2027&monthlyStartDate=10%2F12%2F2026&pickupType=ALL&placeId=ChIJE9on3F3HwoAR9AhGJW_fL-I&region=CA&searchDurationType=DAILY&sortType=RELEVANCE&startDate=&startTime="
@@ -15,7 +15,7 @@
     "keyword": {
       "title": "Vehicle keyword",
       "type": "string",
-      "description": "A make, model, or vehicle type, for example Tesla Model 3 or SUV. Combine with Location to narrow the search.",
+      "description": "A make, model, vehicle type, or fuel type, for example Tesla Model 3, SUV, convertible, electric, or electric SUV. Combine with Location to narrow the search.",
       "editor": "textfield"
     },
     "location": {
@@ -35,7 +35,7 @@
     "max_pages": {
       "title": "Maximum pages",
       "type": "integer",
-      "description": "Maximum Turo search requests. Turo returns at most 200 vehicles per request, so results above 200 are collected by splitting the search price range into bands, one request each. Extra requests take longer because the proxy may solve a challenge for each one.",
+      "description": "Maximum Turo search requests. Turo returns at most 200 vehicles per request, so results above 200 are collected by splitting the search price range into bands, one request each. Extra requests reuse the warmed session and switch to a fresh session only if one is challenged.",
       "minimum": 1,
       "default": 1,
       "editor": "number"

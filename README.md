@@ -1,14 +1,14 @@
 ## What does Turo Vehicle Scraper do?
 
-Turo Vehicle Scraper collects public vehicle listings from Turo and saves them as structured dataset records. Search with a Turo results URL, a vehicle make or model keyword, a vehicle type, a location, or a keyword and location together. The results can support vehicle availability research, rental-price comparisons, market monitoring, and data enrichment.
+Turo Vehicle Scraper collects public vehicle listings from Turo and saves them as structured dataset records. Search with a Turo results URL, a vehicle make or model keyword, a vehicle type or fuel type, a location, or a keyword and location together. The results can support vehicle availability research, rental-price comparisons, market monitoring, and data enrichment.
 
-Each result can include the vehicle name, make, model, year, daily price, rating, completed trips, host and listing flags, location, delivery availability, images, badges, tags, and a direct listing link. Only values present in the source are included, so unavailable data is omitted rather than filled with `null`.
+Each result can include the vehicle name, make, model, year, daily price, estimated quote, rating, completed trips, host ID, seat and luggage capacity, host and listing flags, location and coordinates, delivery details, images and resize templates, badges, tags, and a direct listing link. All fields come from Turo's own search API response; the Actor does not open vehicle detail pages. Only values present in the source are included, so unavailable data is omitted rather than filled with `null`.
 
 ## Why use Turo Vehicle Scraper?
 
 - **Compare rental listings** - Review vehicle types, years, daily prices, ratings, and locations in one dataset.
 - **Research local supply** - Search a city or use a saved Turo search URL to focus on a market.
-- **Track vehicle segments** - Search by make, model, or supported vehicle type, such as `Tesla Model 3` or `SUV`.
+- **Track vehicle segments** - Search by make, model, vehicle type, or fuel type, such as `Tesla Model 3`, `SUV`, `convertible`, or `electric SUV`.
 - **Automate collection** - Run the Actor on demand or schedule recurring searches in Apify.
 - **Export and connect results** - Download data or use Apify integrations to move it into spreadsheets, webhooks, and other workflows.
 
@@ -26,20 +26,33 @@ Each result can include the vehicle name, make, model, year, daily price, rating
 | `vehicle_url` | String | Direct Turo vehicle listing link when it can be constructed from the returned listing data. |
 | `avg_daily_price` | Number | Average daily price shown in the search results. |
 | `price_currency` | String | Currency code for the listed daily price. |
+| `estimated_quote` | Object | Estimated quote returned by Turo when the search includes a quote context. |
 | `rating` | Number | Vehicle rating when available. |
 | `completed_trips` | Integer | Completed trip count when available. |
+| `host_id` | Integer | Turo host identifier when supplied. |
+| `number_of_seats` | Integer | Vehicle seat count when supplied. |
+| `large_luggage_capacity` | Integer | Number of large suitcases reported by Turo. |
 | `is_all_star_host` | Boolean | Whether Turo marks the host as an All-Star Host. |
 | `is_new_listing` | Boolean | Whether the vehicle is marked as a new listing. |
+| `is_favorited_by_searcher` | Boolean | Favorited flag returned by the search API. |
 | `availability_start` | String | Availability start value when supplied by the search result. |
 | `availability_end` | String | Availability end value when supplied by the search result. |
 | `location_city` | String | Listing city. |
 | `location_state` | String | Listing state or region. |
 | `location_country` | String | Listing country code. |
+| `location_latitude` | Number | Vehicle home-location latitude when supplied. |
+| `location_longitude` | Number | Vehicle home-location longitude when supplied. |
+| `location_id` | Integer | Turo location identifier when supplied. |
+| `location_slug` | String | Turo location slug used in listing URLs. |
 | `location_distance_miles` | Number | Distance from the searched location in miles when supplied. |
 | `is_delivery` | Boolean | Whether delivery is available for the listing. |
+| `reservation_delivery_type` | String | Delivery reservation type reported by Turo. |
 | `image_urls` | Array of strings | Listing image URLs. |
-| `badges` | Array of strings | Listing badges, when present. |
-| `tags` | Array of strings | Listing tags, when present. |
+| `image_url_templates` | Array of strings | Resizable image URL templates from Turo. |
+| `badges` | Array of strings | Listing badge labels, when present. |
+| `badge_details` | Array of objects | Badge label, type, variant, and variant role when present. |
+| `tags` | Array of strings | Listing tag labels, when present. |
+| `tag_details` | Array of objects | Tag label and type when present. |
 | `search_id` | String | Identifier returned for the Turo search. |
 | `source_url` | String | The Turo search URL used for URL-based searches. Keyword and location searches do not report an unrelated URL. |
 
@@ -60,10 +73,10 @@ When using the Console form, clear the prefilled URL if you want to run a URL-on
 | Parameter | Type | Required | Default | Description |
 |---|---|---:|---|---|
 | `url` | String | No | Los Angeles Turo search URL | Turo search-results URL. Used when neither `keyword` nor `location` is supplied. |
-| `keyword` | String | No | - | Vehicle make, model, or supported type. A make and model can be combined, for example `Tesla Model 3`. Takes precedence over `url`. |
+| `keyword` | String | No | - | Vehicle make, model, vehicle type, or fuel type. Examples: `Tesla Model 3`, `SUV`, `convertible`, `electric`, `electric SUV`. Takes precedence over `url`. |
 | `location` | String | No | - | City or place name. Can be used alone or together with `keyword`; takes precedence over `url`. |
 | `results_wanted` | Integer | No | `20` | Maximum number of results to save from the available search response. Minimum: `1`. |
-| `max_pages` | Integer | No | `1` | Maximum Turo search requests. Turo returns at most 200 vehicles per request, so a higher value lets the Actor page through more results with price bands. Extra requests take longer because the proxy may solve a challenge for each one. |
+| `max_pages` | Integer | No | `1` | Maximum Turo search requests. Turo returns at most 200 vehicles per request, so a higher value lets the Actor page through more results with price bands. Extra requests reuse the warmed session and switch to a fresh session only if one is challenged. |
 | `proxyConfiguration` | Object | No | Apify residential, United States | Proxy configuration. Turo declines direct requests from Apify and is slow to answer through the Unblocker group, so the default uses residential addresses. Proxy usage is billed per gigabyte; replace or disable the setting if appropriate for your account. |
 
 If no search input is provided, the Actor uses the Los Angeles URL shown as the default. A supplied keyword and/or location takes priority over the URL. Keyword-only searches use the United States as the country scope; a supplied location is resolved to its search area.
@@ -100,6 +113,18 @@ Use a city or place name to collect listings around that location.
 ```json
 {
   "location": "Miami, Florida",
+  "results_wanted": 30
+}
+```
+
+### Search a vehicle type or fuel type
+
+Use a supported type or fuel keyword, together or separately.
+
+```json
+{
+  "keyword": "electric SUV",
+  "location": "Los Angeles",
   "results_wanted": 30
 }
 ```
@@ -156,16 +181,16 @@ The following example shows a listing shape returned for a Los Angeles search. R
 
 Turo's search API returns at most 200 vehicles per request and has no cursor or page offset. To collect more than 200, the Actor splits the search into disjoint price bands taken from the price range Turo reports for the same query, and requests each band separately. Bands are split again when a band still reports more matches than it returned.
 
-Each band is one more request, so `max_pages` limits how many requests a run may send, and `results_wanted` limits how many vehicles are saved. With the default `max_pages` of `1`, a run makes one request and saves at most 200 vehicles. Extra requests take time because the proxy may solve a challenge for each one, and the run stops after about two minutes of paging with whatever it has saved. The Actor logs the number of requests used and warns when the search has more matches than the run saved.
+Each band is one more request, so `max_pages` limits how many requests a run may send, and `results_wanted` limits how many vehicles are saved. With the default `max_pages` of `1`, a run makes one request and saves at most 200 vehicles. Extra requests reuse the warmed proxy session, and the Actor rotates to a fresh session if Turo challenges one; the run stops after about two minutes of paging with whatever it has saved. The Actor logs the number of requests used and warns when the search has more matches than the run saved.
 
 ## Tips for Best Results
 
-- Use a Turo search-results URL copied from Turo when you need specific dates, sort order, or vehicle filters.
-- Enter a make and model together, such as `Toyota RAV4`, or use a supported vehicle type such as `SUV`.
+- Use a Turo search-results URL copied from Turo when you need specific dates, sort order, or vehicle filters. Daily and monthly (long-duration) URLs are supported.
+- Enter a make and model together, such as `Toyota RAV4`, or use a supported vehicle or fuel type such as `SUV`, `convertible`, or `electric SUV`.
 - Use the city or place name Turo recognizes for more targeted location results.
 - Start with a modest `results_wanted` limit to review the dataset fields before scheduling larger runs.
 - Check results promptly when comparing prices because rental availability and prices can change.
-- Do not expect more than the records available in Turo's single response, even if the search reports a larger total.
+- With the default `max_pages` of `1`, the run saves only from Turo's first response even if the search reports a larger total. Raise `max_pages` when you need more than 200 vehicles.
 - The default residential proxy setting is billed per gigabyte. One search response is about 250 KB, so review your Apify usage and change the proxy setting if needed.
 
 ## Integrations and Exports
@@ -185,7 +210,7 @@ Yes. Provide a Turo search URL, a vehicle make/model or supported type, a locati
 
 ### Can I search for a Tesla Model 3 in a particular city?
 
-Yes. Set `keyword` to `Tesla Model 3` and `location` to the city name. Vehicle keyword matching is intended for makes, models, and supported vehicle types, not arbitrary listing descriptions.
+Yes. Set `keyword` to `Tesla Model 3` and `location` to the city name. Vehicle keyword matching is intended for makes, models, supported vehicle types, and fuel types, not arbitrary listing descriptions.
 
 ### Does `max_pages` retrieve more results?
 

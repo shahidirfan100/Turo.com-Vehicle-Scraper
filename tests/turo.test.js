@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
     buildPriceFilter,
     buildSearchBody,
+    extractApiErrorDetail,
+    extractVehicles,
     isTerminalStatus,
     keywordToFilters,
     mapVehicle,
+    parseRetryAfter,
     parseTuroSearchUrl,
     resolveTuroSearchInput,
 } from '../src/turo.js';
@@ -52,6 +55,26 @@ describe('Turo search URL parsing', () => {
         expect(() => parseTuroSearchUrl('https://example.com/search')).toThrow(/turo.com/);
         expect(() => parseTuroSearchUrl('https://turo.com/us/en/suv-rental/car/123')).toThrow(/search URLs/);
     });
+
+    it('ignores empty coordinates and resolves the location by name instead of using 0,0', () => {
+        const parsed = parseTuroSearchUrl('https://turo.com/us/en/search?country=US&location=Los+Angeles&latitude=&longitude=');
+
+        expect(parsed.location).toBeUndefined();
+        expect(parsed.locationName).toBe('Los Angeles');
+    });
+
+    it('normalizes URL aliases to the values the search API accepts', () => {
+        const monthly = parseTuroSearchUrl('https://turo.com/us/en/search?country=US&latitude=34.05&longitude=-118.24&searchDurationType=MONTHLY&monthlyStartDate=01%2F15%2F2027&monthlyEndDate=02%2F15%2F2027');
+        expect(monthly.searchDurationType).toBe('LONG_DURATION');
+        expect(monthly.dates).toEqual({ start: '2027-01-15T10:00', end: '2027-02-15T10:00' });
+
+        const sortedLow = parseTuroSearchUrl('https://turo.com/us/en/search?country=US&latitude=34&longitude=-118&sortType=PRICE_LOW&flexibleType=FLEXIBLE');
+        expect(sortedLow.sortType).toBe('PRICE');
+        expect(sortedLow.sortDirection).toBe('ASC');
+        expect(sortedLow.flexibleType).toBe('FLEXIBLE_DEFAULT');
+        expect(buildSearchBody(sortedLow).sorts).toEqual({ direction: 'ASC', type: 'PRICE' });
+        expect(buildSearchBody(sortedLow).flexibleType).toBe('FLEXIBLE_DEFAULT');
+    });
 });
 
 describe('Turo input-mode resolution', () => {
@@ -82,20 +105,49 @@ describe('Turo keyword filters', () => {
             makes: ['Mercedes-Benz'],
             models: ['GLC-Class'],
             types: [],
+            engines: [],
         });
     });
 
     it('supports make-only, model-only, and vehicle-type keywords', () => {
-        expect(keywordToFilters('Tesla', makes)).toEqual({ makes: ['Tesla'], models: [], types: [] });
-        expect(keywordToFilters('Model 3', makes)).toEqual({ makes: [], models: ['Model 3'], types: [] });
-        expect(keywordToFilters('SUV', makes)).toEqual({ makes: [], models: [], types: ['SUV'] });
+        expect(keywordToFilters('Tesla', makes)).toEqual({ makes: ['Tesla'], models: [], types: [], engines: [] });
+        expect(keywordToFilters('Model 3', makes)).toEqual({ makes: [], models: ['Model 3'], types: [], engines: [] });
+        expect(keywordToFilters('SUV', makes)).toEqual({ makes: [], models: [], types: ['SUV'], engines: [] });
+        expect(keywordToFilters('convertible', makes)).toEqual({ makes: [], models: [], types: ['CONVERTIBLE'], engines: [] });
+    });
+
+    it('maps fuel and combined keyword phrases to API filters', () => {
+        expect(keywordToFilters('electric', makes)).toEqual({ makes: [], models: [], types: [], engines: ['ELECTRIC'] });
+        expect(keywordToFilters('electric SUV', makes)).toEqual({ makes: [], models: [], types: ['SUV'], engines: ['ELECTRIC'] });
+        expect(keywordToFilters('Toyota hybrid', makes)).toEqual({ makes: ['Toyota'], models: [], types: [], engines: ['HYBRID'] });
     });
 });
 
 describe('Turo request retry classification', () => {
-    it('retries CDN and timeout failures but not rejected requests', () => {
-        expect([400, 401, 404].every(isTerminalStatus)).toBe(true);
+    it('retries CDN, rate-limit, and timeout failures but not rejected requests', () => {
+        expect([400, 401, 404, 422].every(isTerminalStatus)).toBe(true);
         expect([403, 429, 500, 502].some(isTerminalStatus)).toBe(false);
+    });
+
+    it('parses Retry-After seconds and dates', () => {
+        expect(parseRetryAfter('3')).toBe(3000);
+        const now = Date.parse('2026-12-16T10:00:00.000Z');
+        expect(parseRetryAfter('Wed, 16 Dec 2026 10:00:05 GMT', now)).toBe(5000);
+        expect(parseRetryAfter(null)).toBe(0);
+        expect(parseRetryAfter('not-a-date', now)).toBe(0);
+    });
+
+    it('extracts Turo API error details from JSON and text bodies', () => {
+        expect(extractApiErrorDetail('{"error":"invalid_request","errors":[{"data":"Bad enum value"}]}'))
+            .toBe('Bad enum value');
+        expect(extractApiErrorDetail('<html><title>Just a moment...</title></html>'))
+            .toBe('<html><title>Just a moment...</title></html>');
+    });
+
+    it('accepts renamed response arrays and rejects non-array payloads', () => {
+        expect(extractVehicles({ vehicles: [{ id: 1 }] })).toEqual({ key: 'vehicles', vehicles: [{ id: 1 }] });
+        expect(extractVehicles({ results: [{ id: 2 }] })).toEqual({ key: 'results', vehicles: [{ id: 2 }] });
+        expect(extractVehicles({ error: 'invalid_request' })).toBeNull();
     });
 });
 
@@ -151,5 +203,47 @@ describe('Turo dataset mapping', () => {
         expect(item).not.toHaveProperty('badges');
         expect(item).not.toHaveProperty('tags');
         expect(Object.values(item)).not.toContain(null);
+    });
+
+    it('maps the additional search API fields without extra requests', () => {
+        const item = mapVehicle({
+            id: 456,
+            hostId: 789,
+            numberOfSeats: 5,
+            largeLuggageCapacity: 2,
+            isFavoritedBySearcher: false,
+            estimatedQuote: { total: { amount: 120, currency: 'USD' } },
+            location: {
+                city: 'Austin',
+                state: 'TX',
+                country: 'US',
+                locationId: 42,
+                homeLocation: { lat: 30.2672, lng: -97.7431 },
+                locationSlugs: { en_US: 'austin-tx' },
+                reservationDeliveryType: 'HOME',
+            },
+            images: [{ originalImageUrl: 'https://img/1.jpg', resizeableUrlTemplate: 'https://img/{width}x{height}.jpg' }],
+            badges: [{ label: 'Great deal', type: 'GREAT_DEAL', variant: 'SUBTLE', variantRole: 'SUCCESS' }],
+            tags: [{ label: 'Self-driving', type: 'FULL_SELF_DRIVING' }],
+        });
+
+        expect(item).toMatchObject({
+            host_id: 789,
+            number_of_seats: 5,
+            large_luggage_capacity: 2,
+            is_favorited_by_searcher: false,
+            estimated_quote: { total: { amount: 120, currency: 'USD' } },
+            location_latitude: 30.2672,
+            location_longitude: -97.7431,
+            location_id: 42,
+            location_slug: 'austin-tx',
+            reservation_delivery_type: 'HOME',
+            image_urls: ['https://img/1.jpg'],
+            image_url_templates: ['https://img/{width}x{height}.jpg'],
+            badges: ['Great deal'],
+            badge_details: [{ label: 'Great deal', type: 'GREAT_DEAL', variant: 'SUBTLE', variant_role: 'SUCCESS' }],
+            tags: ['Self-driving'],
+            tag_details: [{ label: 'Self-driving', type: 'FULL_SELF_DRIVING' }],
+        });
     });
 });

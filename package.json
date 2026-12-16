@@ -14,14 +14,14 @@
   },
   "dependencies": {
     "apify": "^4.0.0",
-    "impit": "^0.14.9",
-    "tough-cookie": "^6.1.0"
+    "impit": "^0.14.10",
+    "tough-cookie": "^6.1.1"
   },
   "devDependencies": {
     "@apify/eslint-config": "^2.0.6",
     "eslint": "^9.39.5",
-    "eslint-config-prettier": "^10.1.9",
-    "prettier": "^3.10.2",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
     "vitest": "^5.1.2"
   },
   "author": "Shahid Irfan",
